@@ -1,12 +1,17 @@
+import sdk from 'react-native-purchases';
+import {journalCloudBillingService as billing} from '../../services/journalCloudBillingService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash, generateKeyPairSync, randomUUID, sign, verify} from 'node:crypto';
-import {startFirstDeviceSetup, finishFirstDeviceSetup, uploadVaultPracticePhoto, recoverVaultPracticePhoto, recoverPracticeVaultAfterDeviceLoss, createHostedPracticeVault, saveHostedPracticeVault, recoverHostedPracticeVault, acceptPracticeApproval, approvePracticeDevice, getPracticePairingKey, uploadPracticePhotoArchive, downloadPracticePhotoArchive, listPracticeBackups, recoverSignedPracticeSnapshot, practiceFingerprint, rawPracticeSignature, reservePracticeSnapshot, uploadSignedPracticeSnapshot} from '../prepareSignedPractice';
+import {restorePracticeMonthlyPurchase, startFirstDeviceSetup, finishFirstDeviceSetup, uploadVaultPracticePhoto, recoverVaultPracticePhoto, recoverPracticeVaultAfterDeviceLoss, createHostedPracticeVault, saveHostedPracticeVault, recoverHostedPracticeVault, acceptPracticeApproval, approvePracticeDevice, getPracticePairingKey, uploadPracticePhotoArchive, downloadPracticePhotoArchive, listPracticeBackups, recoverSignedPracticeSnapshot, practiceFingerprint, rawPracticeSignature, reservePracticeSnapshot, uploadSignedPracticeSnapshot} from '../prepareSignedPractice';
 import {restoreTransferredFixture} from '../journalArchiveTransferProbe';
 import archive from '../../native/NativeJournalArchiveCrypto';
 import {supabase} from '../../services/supabaseClient';
+
+jest.mock('react-native-purchases', () => ({__esModule: true, default: {getAppUserID: jest.fn(), getCustomerInfo: jest.fn()}}));
+jest.mock('../../services/journalCloudBillingService', () => ({journalCloudBillingService: {getAuthenticatedUserId: jest.fn(), restorePurchases: jest.fn()}}));
 
 jest.mock('../../services/supabaseClient', () => ({supabase: {auth: {getUser: jest.fn(), getSession: jest.fn()}}}));
 jest.mock('../../native/NativeJournalArchiveCrypto', () => ({practiceVaultSnapshot: jest.fn(), practiceRecoveryVerifier: jest.fn(), practiceRecoverySignature: jest.fn(), practiceAccountVaultRecovery: jest.fn(), practiceDeviceProof: jest.fn(), cloudPracticeSnapshot: jest.fn()}));
@@ -469,4 +474,19 @@ it('requests a separate restore challenge after the first phone loses upload acc
     '/functions/v1/journal-cloud-practice-download?access=expired',
   ]);
   expect(JSON.parse(send.mock.calls[2][1].body)).toMatchObject({challengeId: challenge, snapshotId: 'versions'});
+});
+
+it('restores an existing sandbox purchase only for matching billing and Journal identities', async () => {
+  const receipt = {store: 'APP_STORE', productIdentifier: 'app.journal.sifia.cloud.monthly', isSandbox: false};
+  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: {...user, email: 'journal-first-device-qa-26@example.org', email_confirmed_at: '2026-11-28'}}});
+  jest.mocked(billing.getAuthenticatedUserId).mockReturnValue(owner);
+  jest.mocked(sdk.getAppUserID).mockResolvedValueOnce(randomUUID()).mockResolvedValue(owner);
+  (sdk.getCustomerInfo as jest.Mock).mockResolvedValue({entitlements: {all: {journal_cloud: receipt}}});
+  await expect(restorePracticeMonthlyPurchase()).rejects.toThrow('Journal account');
+  await expect(restorePracticeMonthlyPurchase()).rejects.toThrow('sandbox purchase');
+  expect(billing.restorePurchases).not.toHaveBeenCalled();
+  receipt.isSandbox = true;
+  (billing.restorePurchases as jest.Mock).mockResolvedValue({active: true});
+  await expect(restorePracticeMonthlyPurchase()).resolves.toContain('restored the active');
+  expect(billing.restorePurchases).toHaveBeenCalledTimes(1);
 });

@@ -31,6 +31,26 @@ async function rehearsalSession(expectedOwner?: string, email = qaEmail) {
   return {token, owner};
 }
 
+export async function restorePracticeMonthlyPurchase(): Promise<string> {
+  const {owner} = await rehearsalSession(undefined, firstDeviceQA);
+  const {journalCloudBillingService: billing} = require('../services/journalCloudBillingService') as typeof import('../services/journalCloudBillingService');
+  const {default: purchases} = require('react-native-purchases') as typeof import('react-native-purchases');
+  const matchesOwner = async () =>
+    billing.getAuthenticatedUserId() === owner && await purchases.getAppUserID() === owner;
+  if (!await matchesOwner()) throw new Error('Sign in with the Journal account used for the test purchase.');
+  const receipt = (await purchases.getCustomerInfo()).entitlements.all.journal_cloud;
+  const monthly = receipt?.store === 'APP_STORE'
+    ? receipt.productIdentifier === 'app.journal.sifia.cloud.monthly'
+    : receipt?.store === 'PLAY_STORE' && receipt.productIdentifier === 'journal_cloud' && receipt.productPlanIdentifier === 'monthly';
+  if (!receipt?.isSandbox || !monthly) throw new Error('This check requires the existing monthly sandbox purchase.');
+  if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
+  const result = await billing.restorePurchases();
+  if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
+  return result.active
+    ? 'The store restored the active Journal Cloud subscription for this test account.'
+    : 'The store returned no active Journal Cloud subscription for this test account.';
+}
+
 // Apple Security and Android Keystore return DER. Web Crypto expects two
 // unsigned 32-byte coordinates, including leading zeroes for small integers.
 export function rawPracticeSignature(der: string): string {

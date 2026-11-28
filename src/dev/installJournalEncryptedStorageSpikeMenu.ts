@@ -26,6 +26,20 @@ export const installJournalEncryptedStorageSpikeMenu = (): void => {
 
   installed = true;
 
+  let restoringPurchase = false;
+  DevSettings.addMenuItem('Restore sandbox purchase', async () => {
+    if (restoringPurchase) return;
+    restoringPurchase = true;
+    try {
+      const {restorePracticeMonthlyPurchase} = await import('./prepareSignedPractice');
+      Alert.alert('Sandbox purchase restore', await restorePracticeMonthlyPurchase());
+    } catch (error) {
+      Alert.alert('Sandbox purchase restore', error instanceof Error ? error.message : 'The store check could not finish.');
+    } finally {
+      restoringPurchase = false;
+    }
+  });
+
   let transferBusy = false;
   async function transferFixture(exporting: boolean, sharedPhotos = false) {
     if (transferBusy) {return;}
