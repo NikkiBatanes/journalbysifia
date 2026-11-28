@@ -9,6 +9,7 @@ import {supabase} from '../services/supabaseClient';
 // Device pairing and backup rehearsals use this confirmed test account.
 const qaEmail = 'test@sifia.app';
 const firstDeviceQA = 'journal-first-device-qa-26@example.org';
+const androidFirstDeviceQA = 'journal-first-android-qa-31@example.org';
 const maxPhotoArchiveBytes = 2 * 1024 * 1024;
 type Practice = {owner: string; ciphertext: string; snapshotId: string};
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -20,7 +21,11 @@ async function rehearsalSession(expectedOwner?: string, email = qaEmail) {
   if (!token) throw new Error('Sign in with the cloud rehearsal account.');
   const {data: verified, error} = await supabase.auth.getUser(token);
   const owner = verified.user?.id;
-  if (error || !owner || !uuid.test(owner) || (expectedOwner !== undefined && owner !== expectedOwner) || verified.user?.email !== email) {
+  const verifiedEmail = verified.user?.email;
+  const matchesAccount = email === firstDeviceQA
+    ? (verifiedEmail === firstDeviceQA || verifiedEmail === androidFirstDeviceQA) && Boolean(verified.user?.email_confirmed_at)
+    : verifiedEmail === email;
+  if (error || !owner || !uuid.test(owner) || (expectedOwner !== undefined && owner !== expectedOwner) || !matchesAccount) {
     throw new Error('Use the designated cloud rehearsal account.');
   }
   return {token, owner};

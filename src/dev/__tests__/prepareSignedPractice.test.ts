@@ -406,13 +406,14 @@ it('keeps the vault code on the device and signs the cloud photo upload for its 
   await expect(recoverVaultPracticePhoto('latest', 'invalid')).rejects.toThrow('vault recovery code');
 });
 
-it('resumes first-phone confirmation after a lost reply with the same vault and saved code', async () => {
+it.each(['journal-first-device-qa-26@example.org', 'journal-first-android-qa-31@example.org'])(
+  'resumes first-phone confirmation after a lost reply for %s', async email => {
   const wrapper = {vaultId: randomUUID(), wrapped: '01' + 'de'.repeat(72), fingerprint: 'ce'.repeat(32)};
   const code = 'df'.repeat(32);
   const recoveryKey = generateKeyPairSync('ed25519');
   const verifier = Buffer.from(recoveryKey.publicKey.export({format: 'jwk'}).x!, 'base64url').toString('hex');
   const challengeId = randomUUID();
-  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: {...user, email: 'journal-first-device-qa-26@example.org'}}});
+  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: {...user, email, email_confirmed_at: '2026-11-28'}}});
   jest.mocked(archive.practiceAccountVaultRecovery).mockImplementation(async (_owner, _vault, input, _wrapped, creating) => {
     if (creating) return JSON.stringify({...wrapper, code});
     if (input !== code) throw new Error('Wrong code');
@@ -443,4 +444,11 @@ it('resumes first-phone confirmation after a lost reply with the same vault and 
   expect(await finishFirstDeviceSetup(owner, resumed.wrapper, code)).toBe(wrapper.vaultId);
   expect(actions).toEqual(['challenge', 'confirm', 'confirm']);
   for (const [, value] of jest.mocked(AsyncStorage.setItem).mock.calls) expect(value).not.toContain(code);
+});
+
+
+it('requires a confirmed first-phone rehearsal account before creating a vault', async () => {
+  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: {...user, email: 'journal-first-android-qa-31@example.org'}}});
+  await expect(startFirstDeviceSetup(randomUUID())).rejects.toThrow('designated');
+  expect(archive.practiceAccountVaultRecovery).not.toHaveBeenCalled();
 });

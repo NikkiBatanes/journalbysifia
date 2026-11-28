@@ -166,9 +166,9 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       return reply(403, { error: 'Journal account required' });
     }
 
-    const firstDeviceTester = user.email === 'journal-first-device-qa-26@example.org' && Boolean(user.email_confirmed_at);
+    const firstDeviceTester = ['journal-first-device-qa-26@example.org', 'journal-first-android-qa-31@example.org'].includes(user.email) && Boolean(user.email_confirmed_at);
     if (mode === 'first-device') {
-      // Initial hosted rollout is limited to the dedicated confirmed empty QA account.
+      // Initial hosted rollout is limited to the dedicated confirmed first-phone QA accounts.
       if (!firstDeviceTester)
         return reply(403, {error: 'First-device rehearsal unavailable'});
       let registration;

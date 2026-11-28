@@ -150,7 +150,9 @@ async function uploadCase({ change = {}, op = fileOperation, email = 'test@sifia
   if (response.ok) assert.deepEqual(await response.json(), { snapshotId: snapshot, status: 'stored', verifiedBytes: file.length });
   return storedBytes;
 }
+const androidFirstPhone = 'journal-first-android-qa-31@example.org';
 await uploadCase();
+await uploadCase({email: androidFirstPhone});
 await uploadCase({ email: 'journal-first-device-qa-26@example.org' });
 await uploadCase({ confirmationStatus: 503, status: 503 });
 await uploadCase({ writeStatus: 409, stored: file });
@@ -160,7 +162,7 @@ await uploadCase({ change: { ciphertext: 'BAQDBA==' }, status: 400, count: 1 });
 await uploadCase({ op: 'journal-cloud/prepare-snapshot/v1', status: 403, count: 1 });
 await uploadCase({ email: 'different@example.invalid', status: 403, count: 1 });
 await uploadCase({ quota: false, status: 409, count: 2 });
-console.log('Signed practice upload: 10 HTTP scenarios passed with simulated Auth, quota and Storage.');
+console.log('Signed practice upload: 11 HTTP scenarios passed with simulated Auth, quota and Storage.');
 
 async function downloadCase({ operation = 'journal-cloud/download-practice/v1', allowed = true,
   email = 'test@sifia.app', selection = snapshot, saved = file, metadata = {bytes: file.length, sha256: fileHash}, expected = 200, callsExpected = 3, binary = false } = {}) {
@@ -175,7 +177,8 @@ async function downloadCase({ operation = 'journal-cloud/download-practice/v1', 
     if (url.pathname === '/auth/v1/user') return Response.json({id: owner, email, email_confirmed_at: '2026-01-01'});
     const latest = selection === 'latest';
     const list = selection === 'versions';
-    const rpc = email === 'journal-first-device-qa-26@example.org' ? (list ? 'journal_cloud_list_first_phone_backups' : 'journal_cloud_authorize_first_phone_download') : list ? 'journal_cloud_list_practice_backups' : latest ? 'journal_cloud_authorize_latest_practice_download' : 'journal_cloud_authorize_practice_download';
+    const firstPhone = email === 'journal-first-device-qa-26@example.org' || email === androidFirstPhone;
+    const rpc = firstPhone ? (list ? 'journal_cloud_list_first_phone_backups' : 'journal_cloud_authorize_first_phone_download') : list ? 'journal_cloud_list_practice_backups' : latest ? 'journal_cloud_authorize_latest_practice_download' : 'journal_cloud_authorize_practice_download';
     if (url.pathname === '/rest/v1/rpc/' + rpc) {
       assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x'+fingerprint, p_challenge: id, ...(latest || list ? {} : {p_snapshot: snapshot})});
       return allowed ? Response.json(metadata) : Response.json({code:'42501'}, {status:403});
@@ -196,6 +199,7 @@ async function downloadCase({ operation = 'journal-cloud/download-practice/v1', 
   } else if (response.ok) assert.deepEqual(await response.json(), {snapshotId:snapshot, ciphertext:file.toString('base64'), sha256:fileHash, verifiedBytes:file.length});
 }
 await downloadCase();
+await downloadCase({email: androidFirstPhone});
 await downloadCase({email:'journal-first-device-qa-26@example.org'});
 await downloadCase({email:'journal-first-device-qa-26@example.org', selection:'latest', expected:403, callsExpected:1});
 await downloadCase({email:'different@example.invalid', expected:403, callsExpected:1});
@@ -207,16 +211,18 @@ await downloadCase({saved:Buffer.from([1]), expected:409});
 await downloadCase({selection:'latest', metadata:{bytes:file.length, sha256:fileHash, snapshotId:snapshot}});
 await downloadCase({selection:'latest', metadata:{bytes:file.length, sha256:fileHash}, expected:503, callsExpected:2});
 await downloadCase({selection:'latest', allowed:false, expected:403, callsExpected:2});
-console.log('Signed practice download: 12 HTTP scenarios passed.');
+console.log('Signed practice download: 13 HTTP scenarios passed.');
 
 for (const metadata of [[], [{snapshotId:snapshot, createdAt:'2026-11-28T03:00:00Z', bytes:2141}]]) {
-  await downloadCase({email:'journal-first-device-qa-26@example.org', selection:'versions', metadata, callsExpected:2});
+  for (const email of ['journal-first-device-qa-26@example.org', androidFirstPhone]) {
+    await downloadCase({email, selection:'versions', metadata, callsExpected:2});
+  }
 }
 await downloadCase({email:'journal-first-device-qa-26@example.org', selection:'versions', allowed:false, expected:403, callsExpected:2});
 await downloadCase({selection:'versions', metadata:[{snapshotId:snapshot,createdAt:'2026-11-27T14:20:00Z',bytes:2141}], callsExpected:2});
 await downloadCase({selection:'versions', allowed:false, expected:403, callsExpected:2});
 await downloadCase({selection:'versions', metadata:[{snapshotId:snapshot}], expected:503, callsExpected:2});
-console.log('Signed practice version listing: 6 HTTP scenarios passed.');
+console.log('Signed practice version listing: 8 HTTP scenarios passed.');
 
 // Optional host-generated encrypted PNG archive and its destination, for native recovery.
 const [source, destination] = process.argv.slice(2);
@@ -377,6 +383,7 @@ async function firstDeviceCase(body, expectedStatus, expectedCalls, dbValue, dbS
 }
 await firstDeviceCase({action: 'challenge', publicKeyHex: proof.publicKeyHex}, 200, 1, challenge);
 await firstDeviceCase(firstConfirmation, 200, 1, snapshot);
+await firstDeviceCase(firstConfirmation, 200, 1, snapshot, 200, androidFirstPhone);
 await firstDeviceCase(firstConfirmation, 403, 1, {code: '42501'}, 403);
 await firstDeviceCase(firstConfirmation, 503, 1, crypto.randomUUID());
 for (const change of [
@@ -385,4 +392,4 @@ for (const change of [
   {verifierHex: 'aa'.repeat(32)}, {signatureHex: enrollment.signatureHex}, {recoverySignatureHex: enrollment.recoverySignatureHex},
 ]) await firstDeviceCase({...firstConfirmation, ...change}, 403, 0, null);
 await firstDeviceCase(firstConfirmation, 403, 0, null, 200, 'other@example.org');
-console.log('First-device registration: 13 cases passed with generated signatures and simulated Auth/database.');
+console.log('First-device registration: 14 cases passed with generated signatures and simulated Auth/database.');
