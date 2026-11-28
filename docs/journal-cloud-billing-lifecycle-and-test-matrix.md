@@ -11,6 +11,14 @@ events from both App Store and Play Store were recorded and deliberately
 ignored. Ordinary-user checkout, restore, and private cloud storage remain
 disabled until sandbox lifecycle and encrypted recovery gates pass.
 
+On November 28, 2026, a Google Play license tester bought the monthly plan
+on the Pixel emulator. The Journal SDK reported an active `journal_cloud`
+entitlement for the signed-in QA account. The manual database check found a
+reconciled `INITIAL_PURCHASE` for `journal_cloud:monthly`, an active sandbox
+source and the closed production fixture from Step 37. Repeat the same
+read-only query after the accelerated subscription ends to check renewal,
+expiration and continued production isolation. [Pixel sandbox purchase check](manual-sql/journal-cloud-upload/38-check-pixel-sandbox-purchase.sql)
+
 This document implements the product boundary in
 [Journal Cloud entitlement and free-sync boundary](journal-cloud-entitlement-boundary.md):
 free compatible-record sync remains available to every signed-in account, while

@@ -359,14 +359,28 @@ export class JournalCloudBillingCoordinator {
     }
 
     const result = await this.sdk.purchasePackage(packageItem);
-    if (result.productIdentifier !== expectedPackage?.productIdentifier) {
-      throw new Error(
-        'The store returned an unexpected Journal Cloud product.',
-      );
+    const selectedProduct = packageItem.product.identifier;
+    if (result.productIdentifier !== selectedProduct) {
+      // Play returns the subscription ID on the transaction and the base plan on the entitlement.
+      const entitlement =
+        result.customerInfo.entitlements.active[
+          this.configuration.entitlementIdentifier
+        ];
+      const matchesPlayPlan =
+        this.configuration.platform === 'android' &&
+        entitlement?.store === 'PLAY_STORE' &&
+        entitlement.productIdentifier === result.productIdentifier &&
+        selectedProduct ===
+          `${result.productIdentifier}:${entitlement.productPlanIdentifier}`;
+      if (!matchesPlayPlan) {
+        throw new Error(
+          'The store returned an unexpected Journal Cloud product.',
+        );
+      }
     }
 
     return {
-      productIdentifier: result.productIdentifier,
+      productIdentifier: selectedProduct,
       clientEntitlement: toJournalCloudEntitlementSnapshot(
         result.customerInfo,
         this.configuration.entitlementIdentifier,

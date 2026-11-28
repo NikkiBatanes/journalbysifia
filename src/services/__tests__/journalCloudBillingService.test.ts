@@ -252,6 +252,60 @@ describe('Journal Cloud offering helpers', () => {
     ],
   } as unknown as NonNullable<PurchasesOfferings['current']>;
 
+  it.each(['monthly', 'annual'] as const)(
+    'checks the Play base plan for %s purchases',
+    async plan => {
+      const sdk = createSdk();
+      const billing = new JournalCloudBillingCoordinator(sdk, {
+        platform: 'android',
+        apiKey: 'goog_public_test_key',
+        entitlementIdentifier: 'journal_cloud',
+        debugLogging: false,
+      });
+      sdk.getOfferings.mockResolvedValue({
+        current: androidOffering,
+      } as PurchasesOfferings);
+      const info = customerInfo(true);
+      const receipt = (basePlan: string): MakePurchaseResult => ({
+        productIdentifier: 'journal_cloud',
+        transaction: {
+          productIdentifier: 'journal_cloud',
+          transactionIdentifier: 'test-order',
+          purchaseDate: '2026-11-28T03:00:00Z',
+          purchaseToken: null,
+          originalJson: null,
+          signature: null,
+        },
+        customerInfo: {
+          ...info,
+          entitlements: {
+            ...info.entitlements,
+            active: {
+              journal_cloud: {
+                ...info.entitlements.active.journal_cloud,
+                store: 'PLAY_STORE',
+                productIdentifier: 'journal_cloud',
+                productPlanIdentifier: basePlan,
+              },
+            },
+          },
+        },
+      });
+      await billing.syncIdentity('user-a');
+      sdk.purchasePackage.mockResolvedValueOnce(receipt(plan));
+      await expect(billing.purchasePlan(plan)).resolves.toMatchObject({
+        productIdentifier: `journal_cloud:${plan}`,
+        serverConfirmationRequired: true,
+      });
+      sdk.purchasePackage.mockResolvedValueOnce(
+        receipt(plan === 'monthly' ? 'annual' : 'monthly'),
+      );
+      await expect(billing.purchasePlan(plan)).rejects.toThrow(
+        'unexpected Journal Cloud product',
+      );
+    },
+  );
+
   it('keeps only safe catalog fields for the paywall read path', () => {
     expect(toJournalCloudOfferingSnapshot(offering)).toEqual({
       offeringIdentifier: 'default',
