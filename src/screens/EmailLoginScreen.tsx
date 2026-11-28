@@ -160,12 +160,12 @@ const EmailLoginScreen: React.FC<Props> = ({ navigation }) => {
       // Map common auth errors to a friendly inline message
       const raw = (signInError.message || '').toLowerCase();
 
-      let message = 'Incorrect email or password';
+      let message = 'Couldn’t sign in. Please try again.';
 
       if (raw.includes('too many') || raw.includes('rate limit')) {
         message = 'Too many attempts. Please wait and try again.';
-      } else if (raw.includes('invalid') || raw.includes('not found') || raw.includes('user not found')) {
-        message = 'No account found. Please register.';
+      } else if (raw.includes('invalid login credentials') || raw.includes('invalid credentials') || raw.includes('user not found')) {
+        message = 'Check your email address and password, then try again.';
       }
 
       triggerErrorHaptic();
