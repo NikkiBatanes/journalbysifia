@@ -219,6 +219,8 @@ export class JournalCloudBillingCoordinator {
   private configured = false;
   private disabled = false;
   private currentUserId: string | null = null;
+  // A fresh session object also distinguishes sign-out and sign-in to the same account.
+  private requestedSession: {userId: string | null} = {userId: null};
   private identityQueue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -264,6 +266,7 @@ export class JournalCloudBillingCoordinator {
       ...(normalizedUserId ? {appUserID: normalizedUserId} : {}),
     });
     this.currentUserId = normalizedUserId;
+    this.requestedSession = {userId: normalizedUserId};
     this.configured = true;
     return true;
   }
@@ -273,6 +276,9 @@ export class JournalCloudBillingCoordinator {
 
     if (!this.initialize(normalizedUserId)) {
       return;
+    }
+    if (this.requestedSession.userId !== normalizedUserId) {
+      this.requestedSession = {userId: normalizedUserId};
     }
 
     this.identityQueue = this.identityQueue
@@ -392,19 +398,34 @@ export class JournalCloudBillingCoordinator {
   }
 
   async restorePurchases(): Promise<JournalCloudEntitlementSnapshot> {
-    if (!this.currentUserId) {
+    const session = this.requestedSession;
+    if (!session.userId || session.userId !== this.currentUserId) {
       throw new JournalCloudAccountRequiredError();
     }
 
-    if (!this.initialize(this.currentUserId)) {
-      throw new Error('Journal Cloud billing is not configured.');
-    }
-
-    const customerInfo = await this.sdk.restorePurchases();
-    return toJournalCloudEntitlementSnapshot(
-      customerInfo,
-      this.configuration.entitlementIdentifier,
+    // Keep the SDK on this account until the store returns. Discard a late
+    // response if Journal requested a different session in the meantime.
+    const restore = this.identityQueue.then(async () => {
+      if (
+        session !== this.requestedSession ||
+        session.userId !== this.currentUserId
+      ) {
+        throw new JournalCloudAccountRequiredError();
+      }
+      const customerInfo = await this.sdk.restorePurchases();
+      if (session !== this.requestedSession) {
+        throw new JournalCloudAccountRequiredError();
+      }
+      return toJournalCloudEntitlementSnapshot(
+        customerInfo,
+        this.configuration.entitlementIdentifier,
+      );
+    });
+    this.identityQueue = restore.then(
+      () => undefined,
+      () => undefined,
     );
+    return restore;
   }
 }
 

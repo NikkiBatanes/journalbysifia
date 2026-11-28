@@ -160,6 +160,48 @@ describe('JournalCloudBillingCoordinator', () => {
     });
   });
 
+  it('skips the store restore when sign-out has been requested', async () => {
+    const sdk = createSdk();
+    const coordinator = createCoordinator(sdk);
+    await coordinator.syncIdentity('user-a');
+
+    const signOut = coordinator.syncIdentity(null);
+    await expect(coordinator.restorePurchases()).rejects.toBeInstanceOf(
+      JournalCloudAccountRequiredError,
+    );
+    await signOut;
+    expect(sdk.restorePurchases).not.toHaveBeenCalled();
+  });
+
+  it('discards an in-flight restore on account switch and allows the new account to retry', async () => {
+    const sdk = createSdk();
+    const coordinator = createCoordinator(sdk);
+    await coordinator.syncIdentity('user-a');
+    let finishStoreRestore!: (info: CustomerInfo) => void;
+    const storeResponse = new Promise<CustomerInfo>(resolve => {
+      finishStoreRestore = resolve;
+    });
+    sdk.restorePurchases.mockReturnValueOnce(storeResponse);
+
+    const restore = coordinator.restorePurchases();
+    await Promise.resolve();
+    expect(sdk.restorePurchases).toHaveBeenCalledTimes(1);
+    const switchAccount = coordinator.syncIdentity('user-b');
+    await Promise.resolve();
+    expect(sdk.logIn).not.toHaveBeenCalled();
+    finishStoreRestore(customerInfo(true));
+    await expect(restore).rejects.toBeInstanceOf(
+      JournalCloudAccountRequiredError,
+    );
+    await switchAccount;
+
+    sdk.restorePurchases.mockResolvedValueOnce(customerInfo(false));
+    await expect(coordinator.restorePurchases()).resolves.toMatchObject({
+      active: false,
+      willRenew: false,
+    });
+  });
+
   it('requires an account before starting a purchase', async () => {
     const sdk = createSdk();
     const coordinator = createCoordinator(sdk);
