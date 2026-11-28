@@ -552,4 +552,30 @@ describe('annual sandbox checkout and restore', () => {
     (sdk.getCustomerInfo as jest.Mock).mockResolvedValueOnce({entitlements: {active: {journal_cloud: {...play, isActive: true}}}});
     await expect(checkPracticeAnnualPurchase('android')).rejects.toThrow('did not restore');
   });
+  const activeAnnual = {...play, productPlanIdentifier: 'annual', isActive: true};
+  function restoredReceipt(receipt: object) {
+    (sdk.getCustomerInfo as jest.Mock).mockResolvedValueOnce({entitlements: {active: {journal_cloud: receipt}}});
+  }
+  it.each([true, false])('checks the store without opening checkout when the previous monthly active flag is %s', async isActive => {
+    previous({...play, isActive});
+    restoredReceipt(activeAnnual);
+    await expect(checkPracticeAnnualPurchase('android', true)).resolves.toContain('was restored');
+    expect(billing.purchasePlan).not.toHaveBeenCalled();
+    expect(billing.restorePurchases).toHaveBeenCalledTimes(1);
+  });
+  it.each([true, false])('verifies the annual receipt after a cancelled callback with active annual access %s', async active => {
+    previous(play);
+    (billing.purchasePlan as jest.Mock).mockRejectedValue(Object.assign(new Error('Cancelled'), {userCancelled: true}));
+    restoredReceipt(active ? activeAnnual : {...play, isActive: true});
+    const result = checkPracticeAnnualPurchase('android');
+    if (active) await expect(result).resolves.toContain('was restored');
+    else await expect(result).rejects.toThrow('no active annual sandbox subscription');
+    expect(billing.purchasePlan).toHaveBeenCalledTimes(1);
+  });
+  it('preserves an unexpected checkout error', async () => {
+    previous(play);
+    (billing.purchasePlan as jest.Mock).mockRejectedValue(new Error('Store unavailable'));
+    await expect(checkPracticeAnnualPurchase('android')).rejects.toThrow('Store unavailable');
+    expect(billing.restorePurchases).not.toHaveBeenCalled();
+  });
 });

@@ -56,6 +56,16 @@ the annual sandbox checkout, then look for the annual restore confirmation.
 The iPhone Duo and Pixel 8 both stopped at the active monthly check on first use.
 Steps 38 (Pixel) and 39 (iPhone) also report annual events for these QA accounts.
 
+Google Play showed payment success for the annual sandbox checkout. Journal
+received a cancellation callback, and the next Step 38 result contained two
+completed monthly cycles, with the sandbox source inactive and the production
+fixture closed. Use **Restore annual sandbox purchase** to check the existing
+order without opening checkout again. Count annual restore as passed when the
+signed-in QA account receives an active annual sandbox receipt from its store.
+Track the annual event in Step 38 separately. On the Duo, Apple presented the
+annual confirmation sheet. That screen alone establishes that the product is
+available to select.
+
 Checkout and restore keep the store identity tied to the Journal account
 that started the operation. Automated tests cover switching accounts while
 prices load and signing out while the checkout sheet is open. The customer
