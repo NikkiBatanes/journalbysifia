@@ -37,8 +37,16 @@ that Restore sandbox purchase on the Duo returned no active subscription,
 consistent with that final state. After resubscribing in the Apple sandbox,
 the tester ran the same command on the Duo and reported an active Journal
 Cloud subscription for the same account. Both Apple monthly purchase restore
-outcomes are verified on-device. The corresponding active restore on Google
-Play remains open. [iPhone sandbox purchase check](manual-sql/journal-cloud-upload/39-check-iphone-sandbox-purchase.sql)
+outcomes are verified on-device. [iPhone sandbox purchase check](manual-sql/journal-cloud-upload/39-check-iphone-sandbox-purchase.sql)
+
+On the Pixel 8 emulator, the same Android QA account resubscribed to the monthly
+plan using Google Play’s no-charge test card. Play displayed Payment successful.
+After the optional purchase-authentication screen was dismissed, Journal’s
+checkout callback reported cancellation. A separate Restore sandbox purchase
+returned an active Journal Cloud subscription for that account. This verifies
+active monthly restore on Android. The emulator also showed intermittent
+app-not-responding prompts. Annual purchases and the release checkout
+experience still need verification.
 
 This document implements the product boundary in
 [Journal Cloud entitlement and free-sync boundary](journal-cloud-entitlement-boundary.md):

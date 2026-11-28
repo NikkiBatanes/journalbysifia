@@ -31,7 +31,7 @@ async function rehearsalSession(expectedOwner?: string, email = qaEmail) {
   return {token, owner};
 }
 
-export async function restorePracticeMonthlyPurchase(): Promise<string> {
+export async function restorePracticeMonthlyPurchase(resubscribeOnPlay = false): Promise<string> {
   const {owner} = await rehearsalSession(undefined, firstDeviceQA);
   const {journalCloudBillingService: billing} = require('../services/journalCloudBillingService') as typeof import('../services/journalCloudBillingService');
   const {default: purchases} = require('react-native-purchases') as typeof import('react-native-purchases');
@@ -44,6 +44,16 @@ export async function restorePracticeMonthlyPurchase(): Promise<string> {
     : receipt?.store === 'PLAY_STORE' && receipt.productIdentifier === 'journal_cloud' && receipt.productPlanIdentifier === 'monthly';
   if (!receipt?.isSandbox || !monthly) throw new Error('This check requires the existing monthly sandbox purchase.');
   if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
+  if (resubscribeOnPlay && !receipt.isActive) {
+    if (receipt.store !== 'PLAY_STORE') throw new Error('A previous Google Play test purchase is required.');
+    const purchase = await billing.purchasePlan('monthly');
+    if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
+    const active = (await purchases.getCustomerInfo()).entitlements.active.journal_cloud;
+    if (purchase.productIdentifier !== 'journal_cloud:monthly' || !active?.isSandbox ||
+        active.store !== 'PLAY_STORE' || active.productIdentifier !== 'journal_cloud' ||
+        active.productPlanIdentifier !== 'monthly') throw new Error('An active monthly Google Play sandbox purchase is required.');
+    if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
+  }
   const result = await billing.restorePurchases();
   if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
   return result.active

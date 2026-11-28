@@ -11,7 +11,7 @@ import archive from '../../native/NativeJournalArchiveCrypto';
 import {supabase} from '../../services/supabaseClient';
 
 jest.mock('react-native-purchases', () => ({__esModule: true, default: {getAppUserID: jest.fn(), getCustomerInfo: jest.fn()}}));
-jest.mock('../../services/journalCloudBillingService', () => ({journalCloudBillingService: {getAuthenticatedUserId: jest.fn(), restorePurchases: jest.fn()}}));
+jest.mock('../../services/journalCloudBillingService', () => ({journalCloudBillingService: {getAuthenticatedUserId: jest.fn(), restorePurchases: jest.fn(), purchasePlan: jest.fn()}}));
 
 jest.mock('../../services/supabaseClient', () => ({supabase: {auth: {getUser: jest.fn(), getSession: jest.fn()}}}));
 jest.mock('../../native/NativeJournalArchiveCrypto', () => ({practiceVaultSnapshot: jest.fn(), practiceRecoveryVerifier: jest.fn(), practiceRecoverySignature: jest.fn(), practiceAccountVaultRecovery: jest.fn(), practiceDeviceProof: jest.fn(), cloudPracticeSnapshot: jest.fn()}));
@@ -488,5 +488,24 @@ it('restores an existing sandbox purchase only for matching billing and Journal 
   receipt.isSandbox = true;
   (billing.restorePurchases as jest.Mock).mockResolvedValue({active: true});
   await expect(restorePracticeMonthlyPurchase()).resolves.toContain('restored the active');
+  expect(billing.restorePurchases).toHaveBeenCalledTimes(1);
+});
+
+it('restores after a Play test resubscription only when the new receipt is sandbox monthly', async () => {
+  const expired = {store: 'PLAY_STORE', productIdentifier: 'journal_cloud', productPlanIdentifier: 'monthly', isSandbox: true, isActive: false};
+  const active = {...expired, isActive: true};
+  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: {...user, email: 'journal-first-android-qa-31@example.org', email_confirmed_at: '2026-11-28'}}});
+  jest.mocked(billing.getAuthenticatedUserId).mockReturnValue(owner);
+  jest.mocked(sdk.getAppUserID).mockResolvedValue(owner);
+  (billing.purchasePlan as jest.Mock).mockResolvedValue({productIdentifier: 'journal_cloud:monthly'});
+  (billing.restorePurchases as jest.Mock).mockResolvedValue({active: true});
+  for (const isSandbox of [false, true]) {
+    (sdk.getCustomerInfo as jest.Mock)
+      .mockResolvedValueOnce({entitlements: {all: {journal_cloud: expired}}})
+      .mockResolvedValueOnce({entitlements: {active: {journal_cloud: {...active, isSandbox}}}});
+    if (isSandbox) await expect(restorePracticeMonthlyPurchase(true)).resolves.toContain('restored the active');
+    else await expect(restorePracticeMonthlyPurchase(true)).rejects.toThrow('Google Play sandbox purchase');
+  }
+  expect(billing.purchasePlan).toHaveBeenCalledWith('monthly');
   expect(billing.restorePurchases).toHaveBeenCalledTimes(1);
 });
