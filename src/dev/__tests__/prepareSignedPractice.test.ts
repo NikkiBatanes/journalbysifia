@@ -452,3 +452,21 @@ it('requires a confirmed first-phone rehearsal account before creating a vault',
   await expect(startFirstDeviceSetup(randomUUID())).rejects.toThrow('designated');
   expect(archive.practiceAccountVaultRecovery).not.toHaveBeenCalled();
 });
+
+it('requests a separate restore challenge after the first phone loses upload access', async () => {
+  const challenge = randomUUID();
+  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: {
+    id: owner, email: 'journal-first-android-qa-31@example.org', email_confirmed_at: '2026-11-28',
+  }}});
+  send.mockResolvedValueOnce({ok: false, status: 403})
+    .mockResolvedValueOnce({ok: true, json: async () => challenge})
+    .mockResolvedValueOnce({ok: true, json: async () => ({versions: []})});
+
+  await expect(listPracticeBackups(true)).resolves.toEqual([]);
+  expect(send.mock.calls.map(([url]) => new URL(url).pathname + new URL(url).search)).toEqual([
+    '/rest/v1/rpc/journal_cloud_request_prepare_challenge',
+    '/rest/v1/rpc/journal_cloud_request_expired_restore_challenge',
+    '/functions/v1/journal-cloud-practice-download?access=expired',
+  ]);
+  expect(JSON.parse(send.mock.calls[2][1].body)).toMatchObject({challengeId: challenge, snapshotId: 'versions'});
+});

@@ -164,21 +164,21 @@ await uploadCase({ email: 'different@example.invalid', status: 403, count: 1 });
 await uploadCase({ quota: false, status: 409, count: 2 });
 console.log('Signed practice upload: 11 HTTP scenarios passed with simulated Auth, quota and Storage.');
 
-async function downloadCase({ operation = 'journal-cloud/download-practice/v1', allowed = true,
+async function downloadCase({ expired = false, operation = 'journal-cloud/download-practice/v1', allowed = true,
   email = 'test@sifia.app', selection = snapshot, saved = file, metadata = {bytes: file.length, sha256: fileHash}, expected = 200, callsExpected = 3, binary = false } = {}) {
   const id = crypto.randomUUID();
   const message = JSON.stringify([operation, audience, owner, id, selection]);
   const body = JSON.stringify({challengeId: id, snapshotId: selection, publicKeyHex: proof.publicKeyHex,
     signatureHex: sign('sha256', Buffer.from(message), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex')});
   const paths = [];
-  const response = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
+  const response = await handleJournalCloudPrepare(new Request(config.url + (expired ? '?access=expired' : ''), {method: 'POST',
     headers: {Authorization: 'Bearer test-session', Accept: binary ? 'application/octet-stream' : 'application/json'}, body}), config, async (url, init) => {
     paths.push(url.pathname);
     if (url.pathname === '/auth/v1/user') return Response.json({id: owner, email, email_confirmed_at: '2026-01-01'});
     const latest = selection === 'latest';
     const list = selection === 'versions';
     const firstPhone = email === 'journal-first-device-qa-26@example.org' || email === androidFirstPhone;
-    const rpc = firstPhone ? (list ? 'journal_cloud_list_first_phone_backups' : 'journal_cloud_authorize_first_phone_download') : list ? 'journal_cloud_list_practice_backups' : latest ? 'journal_cloud_authorize_latest_practice_download' : 'journal_cloud_authorize_practice_download';
+    const rpc = expired ? 'journal_cloud_authorize_expired_restore' : firstPhone ? (list ? 'journal_cloud_list_first_phone_backups' : 'journal_cloud_authorize_first_phone_download') : list ? 'journal_cloud_list_practice_backups' : latest ? 'journal_cloud_authorize_latest_practice_download' : 'journal_cloud_authorize_practice_download';
     if (url.pathname === '/rest/v1/rpc/' + rpc) {
       assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x'+fingerprint, p_challenge: id, ...(latest || list ? {} : {p_snapshot: snapshot})});
       return allowed ? Response.json(metadata) : Response.json({code:'42501'}, {status:403});
@@ -199,6 +199,10 @@ async function downloadCase({ operation = 'journal-cloud/download-practice/v1', 
   } else if (response.ok) assert.deepEqual(await response.json(), {snapshotId:snapshot, ciphertext:file.toString('base64'), sha256:fileHash, verifiedBytes:file.length});
 }
 await downloadCase();
+await downloadCase({expired:true, email:androidFirstPhone, binary:true});
+await downloadCase({expired:true, email:androidFirstPhone, selection:'versions', metadata:[], callsExpected:2});
+await downloadCase({expired:true, email:androidFirstPhone, allowed:false, expected:403, callsExpected:2});
+await downloadCase({expired:true, expected:403, callsExpected:1});
 await downloadCase({email: androidFirstPhone});
 await downloadCase({email:'journal-first-device-qa-26@example.org'});
 await downloadCase({email:'journal-first-device-qa-26@example.org', selection:'latest', expected:403, callsExpected:1});

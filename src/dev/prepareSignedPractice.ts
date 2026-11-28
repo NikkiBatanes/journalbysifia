@@ -184,23 +184,27 @@ async function practiceConnection(expectedOwner?: string, email = qaEmail) {
   return {owner, audience, headers, url};
 }
 
-async function requestDeviceChallenge(owner: string, audience: string, headers: Record<string, string>, url: string, ciphertext: string) {
+async function requestDeviceChallenge(owner: string, audience: string, headers: Record<string, string>, url: string, ciphertext: string, allowExpiredRead = false) {
   const identity = await archive.practiceDeviceProof(owner, ciphertext, '');
-  const response = await fetch(url + '/rest/v1/rpc/journal_cloud_request_prepare_challenge', {
-    method: 'POST', headers, body: JSON.stringify({p_fingerprint: '\\x' + identity.fingerprint}),
-  });
+  const request = {method: 'POST', headers, body: JSON.stringify({p_fingerprint: '\\x' + identity.fingerprint})};
+  let response = await fetch(url + '/rest/v1/rpc/journal_cloud_request_prepare_challenge', request);
+  const expiredRead = allowExpiredRead && response.status === 403;
+  if (expiredRead) {
+    response = await fetch(url + '/rest/v1/rpc/journal_cloud_request_expired_restore_challenge', request);
+  }
   if (!response.ok) throw new Error('Check the test device enrollment and its temporary cloud access, then retry.');
   const challenge: unknown = await response.json();
   if (typeof challenge !== 'string' || !uuid.test(challenge)) throw new Error('Unexpected device challenge.');
-  return {owner, audience, identity, headers, url, challenge};
+  return {owner, audience, identity, headers, url, challenge, expiredRead};
 }
 
 async function signedPracticeRead(snapshotId: string, binary = false, email = qaEmail) {
-  const {owner, audience, identity, headers, url, challenge} = await requestPracticeChallenge(snapshotId, '', undefined, email);
+  const {owner, audience, headers, url} = await practiceConnection(undefined, email);
+  const {identity, challenge, expiredRead} = await requestDeviceChallenge(owner, audience, headers, url, '', email === firstDeviceQA);
   const message = JSON.stringify(['journal-cloud/download-practice/v1', audience, owner, challenge, snapshotId]);
   const device = await archive.practiceDeviceProof(owner, '', message);
   if (identity.publicKeyHex !== device.publicKeyHex) throw new Error('The practice device key changed.');
-  const response = await fetch(url + '/functions/v1/journal-cloud-practice-download', {
+  const response = await fetch(url + '/functions/v1/journal-cloud-practice-download' + (expiredRead ? '?access=expired' : ''), {
     method: 'POST', headers: binary ? {...headers, Accept: 'application/octet-stream'} : headers, body: JSON.stringify({challengeId: challenge, snapshotId,
       publicKeyHex: device.publicKeyHex, signatureHex: rawPracticeSignature(device.signatureDer)}),
   });

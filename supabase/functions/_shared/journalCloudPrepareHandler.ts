@@ -69,13 +69,15 @@ async function readPracticeFile(config: ServerConfig, send: typeof fetch, path: 
 }
 
 async function downloadPracticeFile(config: ServerConfig, send: typeof fetch,
-  verified: Awaited<ReturnType<typeof verifyPracticeDownload>>, binary: boolean, firstDeviceTester: boolean) {
+  verified: Awaited<ReturnType<typeof verifyPracticeDownload>>, binary: boolean, firstDeviceTester: boolean, expiredRead: boolean) {
   const limit = binary ? binaryPracticeLimit : practiceLimit;
   const latest = verified.snapshotId === 'latest';
   const list = verified.snapshotId === 'versions';
   if (firstDeviceTester && latest) return reply(403, {error: 'Select the first-phone practice backup'});
   let rpc: string;
-  if (list) rpc = firstDeviceTester ? 'journal_cloud_list_first_phone_backups' : 'journal_cloud_list_practice_backups';
+  if (expiredRead && !firstDeviceTester) return reply(403, {error: 'First-phone practice account required'});
+  if (expiredRead) rpc = 'journal_cloud_authorize_expired_restore';
+  else if (list) rpc = firstDeviceTester ? 'journal_cloud_list_first_phone_backups' : 'journal_cloud_list_practice_backups';
   else if (firstDeviceTester) rpc = 'journal_cloud_authorize_first_phone_download';
   else rpc = latest ? 'journal_cloud_authorize_latest_practice_download' : 'journal_cloud_authorize_practice_download';
   const authorization = await send(new URL('/rest/v1/rpc/' + rpc, config.url), {
@@ -268,7 +270,8 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       } catch {
         return reply(403, { error: 'Device signature rejected' });
       }
-      return await downloadPracticeFile(config, send, verified, request.headers.get('Accept') === 'application/octet-stream', firstDeviceTester);
+      return await downloadPracticeFile(config, send, verified, request.headers.get('Accept') === 'application/octet-stream', firstDeviceTester,
+        new URL(request.url).searchParams.get('access') === 'expired');
     }
     let verified;
     try {
