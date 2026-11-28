@@ -1,5 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type {JournalBackupRestoreStorage} from '../services/journalBackupRestoreExecutor';
+import {recoverInterruptedJournalBackupRestore, type JournalBackupRestoreStorage} from '../services/journalBackupRestoreExecutor';
+import {localJournalMutations} from './journalMutationCoordinator';
+
+export async function checkDeviceRestoreAtStartup() {
+  const result = await recoverInterruptedJournalBackupRestore(createJournalRestoreStorage(''), localJournalMutations);
+  return result ? 'device-recovered' as const : 'idle' as const;
+}
 
 export function createJournalRestoreStorage(prefix: '' | `journal:dev:${string}:`): JournalBackupRestoreStorage {
   return {

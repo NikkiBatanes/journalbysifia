@@ -70,19 +70,20 @@ inline std::string manifestDocument(const std::string &records, const std::strin
     + R"(,"assets":)" + std::to_string(assetCount) + R"(,"assetBytes":)" + std::to_string(assetBytes) + "}}";
 }
 
-inline std::string manifest(const std::string &token, bool hasPhoto = false) {
+inline std::string manifest(const std::string &token, bool hasPhoto = false,
+                            size_t imageBytes = sizeof(photo), const std::string &digest = photoDigest) {
   const auto photoPath = std::string("objects/") + assetId;
   std::string block, assets;
   if (hasPhoto) {
     block = R"(,"metadata":{"journalBlocks":[{"id":"fixture-photo","kind":"photo","uri":")"
       + photoPath + R"("}]})";
     assets = std::string(R"({"assetId":")") + assetId + R"(","path":")" + photoPath
-      + R"(","kind":"image","mediaType":"image/png","byteLength":)" + std::to_string(sizeof(photo))
-      + R"(,"sha256":")" + photoDigest + R"(","ownerRecordId":"fixture"})";
+      + R"(","kind":"image","mediaType":"image/png","byteLength":)" + std::to_string(imageBytes)
+      + R"(,"sha256":")" + digest + R"(","ownerRecordId":"fixture"})";
   }
   const auto record = std::string(R"({"id":"fixture","content_type":"todo","selected_date":"2026-11-19","created_at":"2026-11-19T00:00:00Z","updated_at":"2026-11-19T00:00:00Z","content":"synthetic-)") + token + "\"" + block + "}";
   return manifestDocument(record, R"({"id":"fixture","key":"journal_local:todo:2026-11-19:fixture"})",
-    assets, 1, hasPhoto ? 1 : 0, hasPhoto ? sizeof(photo) : 0);
+    assets, 1, hasPhoto ? 1 : 0, hasPhoto ? imageBytes : 0);
 }
 
 inline Bytes encrypt(const std::string &plain, const char *code = password) {

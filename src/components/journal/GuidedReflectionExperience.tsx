@@ -131,6 +131,13 @@ const answerHasValue = (answer: GuidedStepAnswer) =>
       prepareJournalBlocksForSave(answer.notes).length,
   );
 
+function prepareDraftForEditor(draft: GuidedReflectionPayload, steps: readonly GuidedReflectionStepDefinition[]) {
+  const prepared = prepareGuidedReflectionForBlockEditing(draft, steps);
+  const savedSteps = new Set(prepared.answers.map(answer => answer.stepId));
+  const missing = steps.filter(step => !savedSteps.has(step.id));
+  return missing.length ? {...prepared, answers: [...prepared.answers, ...missing.map(step => emptyGuidedAnswer(step.id))]} : prepared;
+}
+
 const GuidedReflectionExperience: React.FC<Props> = ({
   selectedDate,
   existingContent,
@@ -154,6 +161,7 @@ const GuidedReflectionExperience: React.FC<Props> = ({
   const [pathId, setPathId] = useState(
     existingPathId || restored?.pathId || '',
   );
+  const chooserLoadedDraft = useRef<{date: string; pathId: string} | null>(null);
   const path = useMemo(() => getGuidedReflectionPath(pathId), [pathId]);
   const [payload, setPayload] = useState<GuidedReflectionPayload | null>(
     restored,
@@ -566,10 +574,14 @@ const GuidedReflectionExperience: React.FC<Props> = ({
     if (!path || restored) {
       return;
     }
+    if (chooserLoadedDraft.current?.date === selectedDate && chooserLoadedDraft.current.pathId === path.id) {
+      return;
+    }
+    chooserLoadedDraft.current = null;
     let active = true;
     loadGuidedReflectionDraft(selectedDate, path.id).then(draft => {
       if (active && draft) {
-        setPayload(draft);
+        setPayload(prepareDraftForEditor(draft, path.steps));
         setStepIndex(
           Math.max(
             0,
@@ -1072,7 +1084,7 @@ const GuidedReflectionExperience: React.FC<Props> = ({
       selectedDate,
       selectedPath.id,
     ).catch(() => null);
-    const nextPayload = savedDraft || {
+    const nextPayload = savedDraft ? prepareDraftForEditor(savedDraft, selectedPath.steps) : {
       format: GUIDED_REFLECTION_FORMAT,
       pathId: selectedPath.id,
       pathTitle: selectedPath.title,
@@ -1088,6 +1100,7 @@ const GuidedReflectionExperience: React.FC<Props> = ({
     );
     setTitleDraft(nextPayload.entryTitle?.trim() || selectedPath.title);
     setTitleEditing(false);
+    chooserLoadedDraft.current = {date: selectedDate, pathId: selectedPath.id};
     setPayload(nextPayload);
     setPathId(selectedPath.id);
   };

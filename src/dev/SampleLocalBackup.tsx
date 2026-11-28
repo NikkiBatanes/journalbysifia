@@ -2,7 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Alert, Image, Platform, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
 import 'react-native-get-random-values';
 import {createJournalBackup, validateJournalBackup} from '../services/journalBackupContract';
-import {compareLocalSnapshotResult, inspectLocalSnapshotResult, LinkedBackupPhotoError, prepareJournalPhotoExport} from './prepareJournalPhotoManifest';
+import {BackupPhotoExportError, compareLocalSnapshotResult, inspectLocalSnapshotResult, mediaRestoreToken, prepareJournalPhotoExport} from './prepareJournalPhotoManifest';
 import {JournalBackupRestoreExecutionError} from '../services/journalBackupRestoreExecutor';
 import {checkStreamedDeviceSnapshot, localSnapshotToken} from './journalStreamingSnapshotRestore';
 import {checkDeviceSnapshot, hasDeviceRestoreSample} from './journalDeviceSnapshotRestore';
@@ -19,6 +19,11 @@ type SamplePreview = {previewId: string; inventory?: true; entries: number; phot
 type Comparison = Awaited<ReturnType<typeof import('./journalSharedPhotoTransferProbe').beginSampleComparison>>;
 const nativeArchive = (): typeof import('../native/NativeJournalArchiveCrypto').default =>
   require('../native/NativeJournalArchiveCrypto').default;
+
+function CloudPracticeSection() {
+  const Practice = require('./CloudRecoveryPracticePanel').default as typeof import('./CloudRecoveryPracticePanel').default;
+  return <Practice newCode={newRecoveryCode} />;
+}
 
 function readPreview(result: string): SamplePreview {
   const value = JSON.parse(result);
@@ -63,7 +68,7 @@ function discardPreview(id: string) {
 }
 
 function releaseLocalStream(document: string | null) {
-  const token = document && localSnapshotToken(document);
+  const token = document && (mediaRestoreToken(document) ?? localSnapshotToken(document));
   if (token) {void nativeArchive().readLocalRestoreFrame(token, true).catch(() => {});}
 }
 
@@ -226,7 +231,7 @@ export default function SampleLocalBackup() {
         const saved = await archive.saveLocalSnapshot(normalized, JSON.stringify(manifest), sources);
         if (saved === 'saved' && mounted.current) {
           reset();
-          setMessage('Backup file saved. Select Check saved backup to open it with your recovery code.');
+          setMessage('Backup file saved. Select Restore from backup to open it with your recovery code.');
         }
         return;
       }
@@ -282,8 +287,8 @@ export default function SampleLocalBackup() {
       reset();
       setMessage('Sample backup saved.');
     } catch (error) {
-      if (mode === 'saveLocal' && error instanceof LinkedBackupPhotoError) {
-        setMessage('Backup could not be saved. An entry links to a web photo. This backup supports photos saved on the device.');
+      if (mode === 'saveLocal' && error instanceof BackupPhotoExportError) {
+        setMessage(`Backup could not be saved. ${error.message}`);
         return;
       }
       if (mode === 'openLocal' || mode === 'saveLocal') {
@@ -370,7 +375,7 @@ export default function SampleLocalBackup() {
       if (mounted.current) {setBusy(false);}
     }
   }
-  async function compareWithDevice() {
+  async function compareWithDevice(includeActivityCopies = false) {
     const document = selectedDocument.current;
     if (!document || running.current) {return;}
     running.current = true;
@@ -380,7 +385,7 @@ export default function SampleLocalBackup() {
     setConfirmAdditions(false);
     try {
       const review = await compareLocalSnapshotResult(document,
-        (uri, remaining) => nativeArchive().describeLocalPickerPhoto(uri, remaining));
+        (uri, remaining) => nativeArchive().describeLocalPickerPhoto(uri, remaining), includeActivityCopies);
       if (mounted.current) {setEntryReview(review);}
     } catch {
       if (mounted.current) {setMessage('Could not compare entries. Check that device photos are available and try again after saving your edits.');}
@@ -401,13 +406,14 @@ export default function SampleLocalBackup() {
       }
     } catch (error) {
       if (mounted.current) {
+        if (entryReview.importsPhotos) {reset();}
         setConfirmAdditions(false);
         setEntryReview(null);
         setMessage(error instanceof JournalBackupRestoreExecutionError && error.recoveryRequired
           ? 'Close and reopen Journal to recover the interrupted restore.'
           : error instanceof JournalBackupRestoreExecutionError && error.code === 'restore_preview_stale'
-            ? 'Your journal changed after this comparison. Compare again before adding entries.'
-            : 'Could not finish adding entries. Compare the backup again.');
+            ? (entryReview.importsPhotos ? 'Your journal changed. Open the backup again to compare.' : 'Your journal changed after this comparison. Compare again before adding entries.')
+            : 'Could not finish adding entries. Reopen the backup and compare again.');
       }
     } finally {
       running.current = false;
@@ -498,19 +504,31 @@ export default function SampleLocalBackup() {
   return (
     <View style={styles.section}>
       <Text accessibilityRole="header" style={[text, styles.title]}>Local backup</Text>
-      {!mode && !localPreview && <Text style={text}>Save an encrypted copy of this journal to Files. You can do this without signing in or subscribing.</Text>}
+      {!mode && !localPreview && <Text style={text}>Save an encrypted backup to Files without signing in or subscribing. Keep a copy outside the app so you can use it after reinstalling Journal.</Text>}
       {localPreview && <>
         <Text accessibilityRole="header" style={[text, styles.title]}>Backup contents</Text>
         <Text style={text}>Your recovery code opened this backup.</Text>
         <Text style={text}>Saved {new Date(localPreview.createdAt).toLocaleString()}</Text>
         <Text style={text}>{localPreview.records} {localPreview.records === 1 ? 'record' : 'records'} in this backup</Text>
-        {localPreview.sections.map(([label, count]) => <Text key={label} style={text}>{label} · {count}</Text>)}
+        {localPreview.entrySections.length > 0 && <Text accessibilityRole="header" style={[text, styles.buttonText]}>Entries you can compare</Text>}
+        {localPreview.entrySections.map(([label, count]) => <Text key={label} style={text}>{label} · {count}</Text>)}
         <Text style={text}>Attached photos · {localPreview.photos}{localPreview.photos > 0 ? ` (${localPreview.photoBytes.toLocaleString()} bytes)` : ''}</Text>
-        {localPreview.legacyCount > 0 && <Text style={text}>Older records kept in the file and skipped during restore · {localPreview.legacyCount}</Text>}
-        {button('Compare with this device', compareWithDevice, busy)}
+        {localPreview.fileOnlySections.length > 0 && <>
+          <Text accessibilityRole="header" style={[text, styles.buttonText]}>Saved in the file only</Text>
+          <Text style={text}>These items stay in the backup when you restore with this version of Journal.</Text>
+          {localPreview.fileOnlySections.map(([label, count]) => <Text key={label} style={text}>{label} · {count}</Text>)}
+        </>}
+        {localPreview.entrySections.length > 0 && button('Compare with this device', () => compareWithDevice(), busy)}
         {entryReview && <>
+          {entryReview.availableActivityCopies > 0 && <>
+            <Text style={text}>The backup contains writing from a playbook activity. You can recover it as a standalone draft in Prayers. The copy will have no link to the playbook.</Text>
+            <Pressable accessibilityRole="checkbox" accessibilityState={{checked: entryReview.includeActivityCopies, disabled: busy}}
+              disabled={busy} onPress={() => compareWithDevice(!entryReview.includeActivityCopies)} style={styles.button}>
+              <Text style={text}>{entryReview.includeActivityCopies ? '☑' : '☐'}  Recover as standalone prayer drafts ({entryReview.availableActivityCopies})</Text>
+            </Pressable>
+          </>}
           <JournalBackupEntryReview groups={entryReview.groups} />
-          {entryReview.held > 0 && <Text style={text}>Missing entries held for a later restore because they contain photos or account data · {entryReview.held}</Text>}
+          {entryReview.held > 0 && <Text style={text}>Missing entries held for review · {entryReview.held}</Text>}
           {entryReview.count > 0 && (confirmAdditions ? <>
             <Text style={text}>Add {entryReview.count} {entryReview.count === 1 ? 'entry' : 'entries'} to this device? Your existing entries and edits will be kept.</Text>
             {button('Confirm additions', addMissingEntries, busy)}
@@ -528,10 +546,13 @@ export default function SampleLocalBackup() {
       </>}
       {!mode && !localPreview && <>
         {button('Save encrypted backup', () => start('saveLocal'), busy)}
-        {button('Check saved backup', () => start('openLocal'), busy)}
+        {button('Restore from backup', () => start('openLocal'), busy)}
       </>}
       {exporting && <>
-        {mode === 'saveLocal' && <Text style={text}>This file includes local backup records and supported JPEG and PNG photos from journal, reflection and prayer entries. Audio attachments are excluded.</Text>}
+        {mode === 'saveLocal' && <>
+          <Text style={text}>You can restore missing local journal entries, reflections and prayers, including their supported JPEG and PNG photos. You can resume unfinished guided reflections and Session Notes with their saved writing and note blocks. To restore a draft edit to a Session Note, its original local note must match or be restored with it. Drafts with photos or recordings stay in the file for now. You can resume standalone prayer drafts and unfinished responses when their original local prayer requests match or can be restored with them. You can resume unfinished morning and evening routine steps when there is no competing saved result. You can also restore Reviews, Bible studies and morning or evening routine progress when their linked entries are available.</Text>
+          <Text style={text}>For a prayer draft linked to a playbook activity, you can choose to recover its writing as a standalone draft if that prayer type and date are available. Responses with an unverified request, other unsupported drafts, Gospel records, selected settings and older records stay in the file. Audio recordings are excluded.</Text>
+        </>}
         {mode === 'inventory' && <>
           <Text style={text}>Choose 0 to 300 practice entries. Samples with two or more entries include three photos.</Text>
           <TextInput accessibilityLabel="Number of sample entries" keyboardType="number-pad"
@@ -546,7 +567,7 @@ export default function SampleLocalBackup() {
         </Pressable>
       </>}
       {(mode === 'restore' || mode === 'openLocal') && !preview && <>
-        <Text style={text}>{mode === 'openLocal' ? 'Enter the recovery code for this journal backup. Checking the file leaves your entries untouched.' : 'Enter the recovery code saved with this sample.'}</Text>
+        <Text style={text}>{mode === 'openLocal' ? 'Enter your recovery code, then choose your backup file. You can review the contents before adding entries.' : 'Enter the recovery code saved with this sample.'}</Text>
         <TextInput accessibilityLabel="Backup recovery code" placeholder="Recovery code" secureTextEntry
           autoCapitalize="none" autoCorrect={false} autoComplete="off" maxLength={96} value={code}
           editable={!busy} onChangeText={setCode} style={[text, styles.input, {borderColor: colors.chevronColor}]} />
@@ -594,12 +615,13 @@ export default function SampleLocalBackup() {
         onLoad={() => setPhotoLoaded(true)} onError={() => setMessage('The restored photo could not be displayed.')} />}
       {photoLoaded && <Text style={text}>Restored photo displayed</Text>}
       {!!message && <Text accessibilityLiveRegion="polite" style={text}>{message}</Text>}
-      {!mode && !localPreview && <>
+      {__DEV__ && !mode && !localPreview && <>
         <Pressable accessibilityRole="button" accessibilityState={{expanded: showPractice, disabled: busy}}
           disabled={busy} onPress={() => {setPracticeReflection(null); setShowPractice(value => !value);}} style={styles.button}>
           <Text style={text}>Development backup tools</Text>
         </Pressable>
         {showPractice && <>
+          <CloudPracticeSection />
           {button('Test interrupted restore with a practice edit', () => testLocalRestoreInterruption(), busy)}
           {button('Test large journal recovery', () => testLocalRestoreInterruption(true), busy)}
           {button('Open restored photo reflection', showReopenedReflection, busy)}
@@ -607,7 +629,7 @@ export default function SampleLocalBackup() {
             <Text accessibilityRole="header" style={text}>Restored practice reflection</Text>
             <Text style={text}>{practiceReflection.content}</Text>
             {practiceReflection.photos.map((photo, index) =>
-              <RestoredPracticePhoto key={index} photo={photo} number={index + 1} />
+              <RestoredPracticePhoto key={`${index}:${photo.uri}`} photo={photo} number={index + 1} />
             )}
           </>}
           {button('Reopen restored sample', () => checkIsolatedJournal(), busy)}

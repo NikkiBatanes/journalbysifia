@@ -1,9 +1,11 @@
+import {JournalPhotoSaveError, retainJournalPhoto} from '../../../storage/journalManagedPhoto';
 import React, {useEffect, useRef} from 'react';
 import {
   Alert,
   Animated,
   Easing,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   TouchableOpacity,
@@ -80,9 +82,23 @@ const JournalPhotoSourcePicker: React.FC<JournalPhotoSourcePickerProps> = ({
       launchFallbackRef.current = null;
     }
     try {
-      const image = await pickImageFromSource(source);
+      const image = await pickImageFromSource(source, __DEV__
+        ? {maxWidth: 3200, maxHeight: 3200, assetRepresentationMode: 'compatible'}
+        : undefined);
       if (image) {
-        onImageSelected(image);
+        if (__DEV__) {
+          let uri: string;
+          try {
+            uri = await retainJournalPhoto(image.uri);
+          } catch (error) {
+            Alert.alert('Photo could not be saved', error instanceof JournalPhotoSaveError
+              ? error.message : 'Journal could not store a protected copy. Keep the original photo and try again.');
+            return;
+          }
+          onImageSelected({...image, uri});
+        } else {
+          onImageSelected(image);
+        }
       }
     } catch {
       Alert.alert(
@@ -117,13 +133,11 @@ const JournalPhotoSourcePicker: React.FC<JournalPhotoSourcePickerProps> = ({
       }),
     ]).start(() => {
       onClose();
-      if (!source) {
-        return;
+      // UIKit can present Photos once the source sheet has finished dismissing.
+      // Android does not reliably send onDismiss for a transparent modal.
+      if (source && Platform.OS === 'android') {
+        launchFallbackRef.current = setTimeout(launchPendingSource, 80);
       }
-      // onDismiss is the reliable iOS presentation boundary. The short
-      // fallback covers Android versions that do not emit it for transparent
-      // modals without reintroducing the old 400 ms alert delay.
-      launchFallbackRef.current = setTimeout(launchPendingSource, 80);
     });
   };
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import { Pencil, FileText, Sparkles, Leaf } from 'lucide-react-native';
 import { Colors } from '../theme/colors';
@@ -74,23 +74,23 @@ const SermonNotesDetailScreen: React.FC = () => {
   const scrollY = useRef(new Animated.Value(0)).current;
   const tabTransition = useRef(new Animated.Value(0)).current;
 
-  useEffect(() => {
-    let mounted = true;
+  useFocusEffect(useCallback(() => {
+    let focused = true;
     setLoading(true);
     (async () => {
       try {
         const data = reflectionId
           ? await getLocalReflection(reflectionId, 'sermon', selectedDate)
           : null;
-        if (mounted) {setEntry(data);}
+        if (focused) {setEntry(data);}
       } catch (error) {
         console.warn('Error loading sermon detail:', error);
       } finally {
-        if (mounted) {setLoading(false);}
+        if (focused) {setLoading(false);}
       }
     })();
-    return () => { mounted = false; };
-  }, [reflectionId, selectedDate]);
+    return () => { focused = false; };
+  }, [reflectionId, selectedDate]));
 
   useEffect(() => {
     const listenerId = snapOffset.addListener(({value}) => {

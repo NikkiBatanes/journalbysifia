@@ -1,6 +1,8 @@
-import React, {useEffect, useState} from 'react';
+import {isManagedJournalPhoto, resolveJournalPhoto} from '../../../storage/journalManagedPhoto';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   Image,
+  View,
   type ImageStyle,
   StyleProp,
   StyleSheet,
@@ -8,6 +10,8 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 
+import ThemedText from '../../common/ThemedText';
+import {Colors} from '../../../theme/colors';
 import {triggerLightHaptic} from '../../../utils/haptics';
 
 export const ExpandableJournalPhoto = ({
@@ -15,20 +19,47 @@ export const ExpandableJournalPhoto = ({
   imageStyle,
   accessibilityLabel = 'Journal photo',
   onImageResult,
+  onReplace,
 }: {
-  uri: string;
+  uri?: string;
   imageStyle?: StyleProp<ImageStyle>;
   accessibilityLabel?: string;
+  onReplace?: () => void;
   onImageResult?: (loaded: boolean) => void;
 }) => {
+  const [failedUri, setFailedUri] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
   const [availableWidth, setAvailableWidth] = useState(0);
 
   useEffect(() => {
     setExpanded(false);
+    setFailedUri(null);
     setAspectRatio(null);
   }, [uri]);
+
+  const [attempt, setAttempt] = useState(0);
+  const [preview, setPreview] = useState<{reference: string; file: string} | null>(null);
+  const managed = isManagedJournalPhoto(uri);
+  const displayUri = managed ? (preview?.reference === uri ? preview?.file : undefined) : uri;
+  const imageResult = useRef(onImageResult);
+  useEffect(() => {
+    imageResult.current = onImageResult;
+  }, [onImageResult]);
+  useEffect(() => {
+    if (!uri || !managed) {return;}
+    let active = true;
+    setPreview(null);
+    resolveJournalPhoto(uri).then(file => {
+      if (active) {setPreview({reference: uri, file});}
+    }).catch(() => {
+      if (active) {
+        setFailedUri(uri);
+        imageResult.current?.(false);
+      }
+    });
+    return () => {active = false;};
+  }, [uri, managed, attempt]);
 
   const toggle = () => {
     triggerLightHaptic();
@@ -42,6 +73,28 @@ export const ExpandableJournalPhoto = ({
     }
   };
 
+  if (!uri || failedUri === uri) {
+    return (
+      <View style={styles.unavailable}>
+        <ThemedText style={styles.message}>Photo unavailable</ThemedText>
+        {Boolean(uri) && (
+          <TouchableOpacity accessibilityRole="button" onPress={() => {setFailedUri(null); setAttempt(value => value + 1);}}>
+            <ThemedText style={styles.action}>Retry photo</ThemedText>
+          </TouchableOpacity>
+        )}
+        {onReplace && (
+          <TouchableOpacity accessibilityRole="button" onPress={onReplace}>
+            <ThemedText style={styles.action}>Choose replacement photo</ThemedText>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  }
+
+  if (!displayUri) {
+    return <View style={styles.unavailable}><ThemedText>Opening photo…</ThemedText></View>;
+  }
+
   return (
     <TouchableOpacity
       accessibilityRole="button"
@@ -52,7 +105,7 @@ export const ExpandableJournalPhoto = ({
       onLayout={onLayout}
       onPress={toggle}>
       <Image
-        source={{uri}}
+        source={{uri: displayUri}}
         style={[
           imageStyle,
           expanded && {
@@ -64,7 +117,10 @@ export const ExpandableJournalPhoto = ({
             borderRadius: 16,
           },
         ]}
-        onError={onImageResult ? () => onImageResult(false) : undefined}
+        onError={() => {
+          setFailedUri(uri);
+          onImageResult?.(false);
+        }}
         resizeMode={expanded ? 'contain' : 'cover'}
         onLoad={({nativeEvent}) => {
           const {width, height} = nativeEvent.source;
@@ -80,6 +136,15 @@ export const ExpandableJournalPhoto = ({
 };
 
 const styles = StyleSheet.create({
+  unavailable: {
+    padding: 16,
+    paddingRight: 48,
+    backgroundColor: Colors.hopeWhite,
+    borderRadius: 16,
+    alignItems: 'flex-start',
+  },
+  message: {color: Colors.text},
+  action: {color: Colors.sage, paddingVertical: 12, textDecorationLine: 'underline'},
   container: {
     width: '100%',
     alignSelf: 'stretch',

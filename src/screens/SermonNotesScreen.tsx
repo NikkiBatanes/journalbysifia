@@ -1,3 +1,4 @@
+import {isManagedJournalPhoto, resolveJournalPhoto} from '../storage/journalManagedPhoto';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   Alert,
@@ -307,6 +308,7 @@ const SermonNotesScreen = ({navigation, route}: any) => {
   const keepScrollAtEndRef = useRef(false);
   const keyboardVisibleRef = useRef(false);
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typeSelectionRef = useRef(0);
   const latestDraftRef = useRef<SessionNotesDraftInput | null>(null);
   const draftAutosaveEnabledRef = useRef(true);
   const skipNextDraftEffectRef = useRef(true);
@@ -431,7 +433,9 @@ const SermonNotesScreen = ({navigation, route}: any) => {
   const selectedDate = useMemo(
     () =>
       routeParams?.selectedDate
-        ? toLocalDateString(new Date(routeParams.selectedDate))
+        ? (/^\d{4}-\d{2}-\d{2}$/.test(routeParams.selectedDate)
+          ? routeParams.selectedDate
+          : toLocalDateString(new Date(routeParams.selectedDate)))
         : toLocalDateString(new Date()),
     [routeParams?.selectedDate],
   );
@@ -482,6 +486,26 @@ const SermonNotesScreen = ({navigation, route}: any) => {
     return formatted;
   }, [selectedDate]);
 
+  const resumeDraft = useCallback((draft: SessionNotesDraftInput) => {
+    setSavedReflectionId(draft.reflectionId);
+    setSessionNoteType(draft.sessionNoteType);
+    setTitle(draft.title);
+    setMainScripture(draft.mainScripture);
+    setMainScriptureInput(draft.mainScriptureInput);
+    setSeries(draft.series);
+    setPart(draft.part);
+    setSpeaker(draft.speaker);
+    setChurch(draft.church);
+    setBlocks(draft.blocks);
+    setNotice(draft.notice);
+    setCarry(draft.carry);
+    setPrayer(draft.prayer);
+    setPrayerAnswer(draft.prayerAnswer);
+    setShowDetails(draft.showDetails);
+    setStage(draft.stage);
+    setReflectionStep(draft.reflectionStep);
+  }, []);
+
   // Load an existing Session Note, its latest incomplete canonical record, or
   // a local editor checkpoint that was created before the user reached Save.
   useEffect(() => {
@@ -503,8 +527,7 @@ const SermonNotesScreen = ({navigation, route}: any) => {
             'sermon',
             selectedDate,
           );
-        }
-        if (!entry) {
+        } else {
           const entries = await getLocalReflections('sermon', selectedDate);
           const matching = entries.filter(
             item => resolveSessionNoteType(item) === requestedSessionType,
@@ -529,7 +552,9 @@ const SermonNotesScreen = ({navigation, route}: any) => {
                 resolvedReflectionId,
               )
             : Promise.resolve(null),
-          loadSessionNotesDraft(selectedDate, requestedSessionType),
+          reflectionId
+            ? null
+            : loadSessionNotesDraft(selectedDate, requestedSessionType),
         ]);
         const latestDraft =
           recordDraft && newDraft
@@ -546,7 +571,8 @@ const SermonNotesScreen = ({navigation, route}: any) => {
         if (!mounted) {
           return;
         }
-        if (entry) {
+        // A new draft selected by date has its own photos and metadata.
+        if (entry && (!draft || draft.reflectionId === entry.id)) {
           const content =
             typeof entry.content === 'string'
               ? JSON.parse(entry.content)
@@ -572,23 +598,8 @@ const SermonNotesScreen = ({navigation, route}: any) => {
           setShowDetails(false);
         }
         if (draft) {
-          setSavedReflectionId(draft.reflectionId || entry?.id || null);
-          setSessionNoteType(draft.sessionNoteType);
-          setTitle(draft.title);
-          setMainScripture(draft.mainScripture);
-          setMainScriptureInput(draft.mainScriptureInput);
-          setSeries(draft.series);
-          setPart(draft.part);
-          setSpeaker(draft.speaker);
-          setChurch(draft.church);
-          setBlocks(draft.blocks);
-          setNotice(draft.notice);
-          setCarry(draft.carry);
-          setPrayer(draft.prayer);
-          setPrayerAnswer(draft.prayerAnswer);
-          setShowDetails(draft.showDetails);
-          setStage(draft.stage);
-          setReflectionStep(draft.reflectionStep);
+          if (!draft.reflectionId) {persistedMetadataRef.current = {};}
+          resumeDraft(draft);
         }
         setSaved(false);
       } catch (error) {
@@ -601,8 +612,9 @@ const SermonNotesScreen = ({navigation, route}: any) => {
     })();
     return () => {
       mounted = false;
+      typeSelectionRef.current++;
     };
-  }, [selectedDate, reflectionId, requestedSessionType]);
+  }, [selectedDate, reflectionId, requestedSessionType, resumeDraft]);
 
   const flushSessionNotesDraft = useCallback(async () => {
     if (draftSaveTimerRef.current) {
@@ -721,11 +733,34 @@ const SermonNotesScreen = ({navigation, route}: any) => {
   }, [flushSessionNotesDraft]);
 
   const changeSessionNoteType = useCallback(
-    (nextType: SessionNoteType) => {
-      if (nextType === sessionNoteType) {
+    async (nextType: SessionNoteType) => {
+      const selection = ++typeSelectionRef.current;
+      if (!draftReady || nextType === sessionNoteType) {
         return;
       }
       if (!savedReflectionId && !reflectionId) {
+        try {
+          const existing = await loadSessionNotesDraft(selectedDate, nextType);
+          if (selection !== typeSelectionRef.current) {return;}
+          if (existing) {
+            // Keep both drafts if the user already wrote under the previous type.
+            const pending = latestDraftRef.current;
+            if (pending) {await saveSessionNotesDraft(pending);}
+            if (selection !== typeSelectionRef.current) {return;}
+            if (draftSaveTimerRef.current) {
+              clearTimeout(draftSaveTimerRef.current);
+              draftSaveTimerRef.current = null;
+            }
+            latestDraftRef.current = null;
+            skipNextDraftEffectRef.current = true;
+            persistedMetadataRef.current = {};
+            resumeDraft(existing);
+            return;
+          }
+        } catch (error) {
+          Alert.alert('Could not switch note types', 'Please try again.');
+          return;
+        }
         if (draftSaveTimerRef.current) {
           clearTimeout(draftSaveTimerRef.current);
           draftSaveTimerRef.current = null;
@@ -773,6 +808,8 @@ const SermonNotesScreen = ({navigation, route}: any) => {
     },
     [
       church,
+      draftReady,
+      resumeDraft,
       mainScripture,
       part,
       reflectionId,
@@ -1174,14 +1211,11 @@ const SermonNotesScreen = ({navigation, route}: any) => {
               await deleteLocalReflection(reflectionId, 'sermon', selectedDate);
               draftAutosaveEnabledRef.current = false;
               latestDraftRef.current = null;
-              await Promise.all([
-                clearSessionNotesDraft(selectedDate, sessionNoteType),
-                clearSessionNotesDraft(
-                  selectedDate,
-                  sessionNoteType,
-                  reflectionId,
-                ),
-              ]).catch(error =>
+              await clearSessionNotesDraft(
+                selectedDate,
+                sessionNoteType,
+                reflectionId,
+              ).catch(error =>
                 console.warn('Session Notes draft cleanup error:', error),
               );
               DeviceEventEmitter.emit('sermon_saved', {
@@ -1215,7 +1249,11 @@ const SermonNotesScreen = ({navigation, route}: any) => {
   const handleExportPDF = useCallback(async () => {
     triggerLightHaptic();
     try {
-      const exportBlocks = prepareJournalBlocksForSave(blocks);
+      const exportBlocks: NoteBlock[] = [];
+      for (const block of prepareJournalBlocksForSave(blocks)) {
+        exportBlocks.push(block.kind === 'photo' && block.uri && isManagedJournalPhoto(block.uri)
+          ? {...block, uri: await resolveJournalPhoto(block.uri)} : block);
+      }
       const blockHtml = exportBlocks
         .filter(block => !block.parentColumnId)
         .map(block => {
@@ -1843,17 +1881,12 @@ const SermonNotesScreen = ({navigation, route}: any) => {
         latestDraftRef.current = null;
       }
       const draftCleanupTasks: Promise<void>[] = [
-        clearSessionNotesDraft(selectedDate, sessionNoteType),
+        clearSessionNotesDraft(
+          selectedDate,
+          sessionNoteType,
+          draftReflectionIdAtStart,
+        ),
       ];
-      if (draftReflectionIdAtStart) {
-        draftCleanupTasks.push(
-          clearSessionNotesDraft(
-            selectedDate,
-            sessionNoteType,
-            draftReflectionIdAtStart,
-          ),
-        );
-      }
       if (
         persistedReflectionId &&
         persistedReflectionId !== draftReflectionIdAtStart
@@ -2737,7 +2770,8 @@ const SermonNotesScreen = ({navigation, route}: any) => {
                         }}
                         activeOpacity={0.75}
                         accessibilityRole="button"
-                        accessibilityState={{selected}}
+                        disabled={!draftReady}
+                        accessibilityState={{selected, disabled: !draftReady}}
                         accessibilityLabel={`${item.label} notes`}>
                         <ThemedText
                           weight="semiBold"

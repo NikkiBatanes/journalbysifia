@@ -1,7 +1,7 @@
 import React from 'react';
 import fs from 'fs';
 import path from 'path';
-import {Animated, StyleSheet} from 'react-native';
+import {Alert, Animated, Image, Modal, Platform, StyleSheet} from 'react-native';
 import {act, fireEvent, render} from '@testing-library/react-native';
 
 jest.mock('../../../../hooks/useTheme', () => ({
@@ -68,6 +68,10 @@ import {JournalTableBlock} from '../JournalTableBlock';
 import {ReflectionQuestionCard} from '../ReflectionQuestionCard';
 import {NoteBlockFrame} from '../NoteBlockFrame';
 import {JournalBlockEditor} from '../JournalBlockEditor';
+import JournalPhotoSourcePicker from '../JournalPhotoSourcePicker';
+import ExpandableJournalPhoto from '../ExpandableJournalPhoto';
+import * as pickerService from '../../../../services/avatarService';
+import * as managedPhotos from '../../../../storage/journalManagedPhoto';
 import SavedReflectionBlocks from '../../SavedReflectionBlocks';
 import ReflectionSpecialBlock from '../../ReflectionSpecialBlock';
 import {Colors} from '../../../../theme/colors';
@@ -283,6 +287,99 @@ describe('shared Journal UI extraction', () => {
       </NoteBlockFrame>,
     );
     expect(sage.getByText('SCRIPTURE')).toBeTruthy();
+  });
+
+  it.each(['ios', 'android'] as const)('opens the native picker once on %s after closing the source sheet', async os => {
+    jest.useFakeTimers();
+    const priorOS = Platform.OS;
+    Platform.OS = os;
+    const pick = jest.spyOn(pickerService, 'pickImageFromSource').mockResolvedValue(null);
+    const animation = jest.spyOn(Animated, 'parallel').mockImplementation(() => ({
+      start: callback => callback?.({finished: true}), stop: jest.fn(), reset: jest.fn(),
+    }));
+    try {
+      const closed = jest.fn();
+      const view = render(<JournalPhotoSourcePicker visible onClose={closed} onImageSelected={jest.fn()} />);
+      fireEvent.press(view.getByLabelText('Choose from photo library'));
+      expect(closed).toHaveBeenCalledTimes(1);
+      await act(async () => { jest.advanceTimersByTime(500); });
+      expect(pick).toHaveBeenCalledTimes(os === 'android' ? 1 : 0);
+      await act(async () => { await view.UNSAFE_getByType(Modal).props.onDismiss(); });
+      expect(pick).toHaveBeenCalledTimes(1);
+      view.unmount();
+    } finally {
+      pick.mockRestore();
+      animation.mockRestore();
+      Platform.OS = priorOS;
+      jest.useRealTimers();
+    }
+  });
+
+  it('passes the protected photo to the editor only after the library photo has been saved', async () => {
+    const image = {uri: 'file:///picker.jpg', name: 'vacation.jpg', type: 'image/jpeg'};
+    const retained = 'journal-photo://saved.jpg';
+    const pick = jest.spyOn(pickerService, 'pickImageFromSource').mockResolvedValue(image);
+    const retain = jest.spyOn(managedPhotos, 'retainJournalPhoto')
+      .mockRejectedValueOnce(new Error('storage full')).mockResolvedValue(retained);
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const selected = jest.fn();
+    try {
+      for (const succeeds of [false, true]) {
+        const view = render(<JournalPhotoSourcePicker visible onClose={jest.fn()} onImageSelected={selected} />);
+        fireEvent.press(view.getByLabelText('Choose from photo library'));
+        await act(async () => { await view.UNSAFE_getByType(Modal).props.onDismiss(); });
+        expect(retain).toHaveBeenCalledWith(image.uri);
+        if (succeeds) {
+          expect(selected.mock.calls).toEqual([[{...image, uri: retained}]]);
+        } else {
+          expect(alert).toHaveBeenCalledWith('Photo could not be saved', expect.any(String));
+          expect(selected).not.toHaveBeenCalled();
+        }
+        view.unmount();
+      }
+    } finally {
+      pick.mockRestore();
+      retain.mockRestore();
+      alert.mockRestore();
+    }
+  });
+
+  it('reports an unreadable protected photo and reports recovery after retry', async () => {
+    const reference = 'journal-photo://00000000-0000-4000-8000-000000000001.png';
+    const resolve = jest.spyOn(managedPhotos, 'resolveJournalPhoto')
+      .mockRejectedValueOnce(new Error('missing file'))
+      .mockResolvedValueOnce('file:///recovered.png');
+    const onResult = jest.fn();
+    try {
+      const view = render(<ExpandableJournalPhoto uri={reference} onImageResult={onResult} />);
+      await view.findByText('Photo unavailable');
+      expect(onResult.mock.calls).toEqual([[false]]);
+      fireEvent.press(view.getByText('Retry photo'));
+      await view.findByLabelText('Expand journal photo');
+      fireEvent(view.UNSAFE_getByType(Image), 'load', {nativeEvent: {source: {width: 80, height: 60}}});
+      expect(onResult.mock.calls).toEqual([[false], [true]]);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it('relinks only the missing photo and retains its caption on cancellation and replacement', () => {
+    const block = {...createJournalBlock('photo'), uri: 'file:///old.jpg', text: 'Sunday lunch'};
+    const onChange = jest.fn();
+    const view = render(<ReflectionSpecialBlock block={block} onChange={onChange}
+      onDelete={jest.fn()} registerInput={jest.fn()} />);
+    fireEvent(view.UNSAFE_getByType(Image), 'error');
+    expect(view.getByText('Photo unavailable')).toBeTruthy();
+    expect(view.getByDisplayValue('Sunday lunch')).toBeTruthy();
+    fireEvent.press(view.getByText('Choose replacement photo'));
+    const picker = () => view.UNSAFE_getByType(JournalPhotoSourcePicker).props;
+    expect(picker().visible).toBe(true);
+    act(() => picker().onClose());
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.press(view.getByText('Choose replacement photo'));
+    act(() => picker().onImageSelected({uri: 'file:///new.jpg', name: 'new.jpg', type: 'image/jpeg'}));
+    expect(onChange.mock.calls).toEqual([[{uri: 'file:///new.jpg'}]]);
   });
 
   it('uses a short left horizontal divider and bold title for Section blocks', () => {

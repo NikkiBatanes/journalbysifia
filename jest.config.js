@@ -2,7 +2,7 @@ module.exports = {
   preset: '@react-native/jest-preset',
   setupFilesAfterEnv: ['<rootDir>/jest.setup.js'],
   transformIgnorePatterns: [
-    'node_modules/(?!(react-native|@react-native|@react-navigation|@react-native-async-storage|react-native-config|react-native-vector-icons|@tanstack)/)',
+    'node_modules/(?!(react-native|@react-native|@react-navigation|@react-native-async-storage|react-native-url-polyfill|react-native-config|react-native-vector-icons|@tanstack)/)',
   ],
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',

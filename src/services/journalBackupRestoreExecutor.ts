@@ -662,8 +662,8 @@ const executeJournalBackupRestoreExclusive = async (
   if (mode === 'add') {
     for (const op of plan.operations) {
       const current = before.get(op.key);
-      if (op.kind === 'record' && /^(journal_local(?:_singleton)?|reflection_local|prayer_local):/.test(op.key) && current === null) {continue;}
-      if (op.kind === 'index' && /^(journal|reflection|prayer)_local_index:/.test(op.key)) {
+      if (op.kind === 'record' && /^(journal_local(?:_singleton)?|reflection_local|prayer_local|bible_study_session|routine_state|routine_draft|review_local|prayer_draft|guided_reflection_draft_v1|session_notes_draft_v1):/.test(op.key) && current === null) {continue;}
+      if (op.kind === 'index' && /^(journal|reflection|prayer|review)_local_index:/.test(op.key)) {
         const prior: unknown = JSON.parse(current ?? '[]');
         const next: unknown = JSON.parse(op.value);
         if (Array.isArray(prior) && Array.isArray(next) && next.every(id => typeof id === 'string') &&

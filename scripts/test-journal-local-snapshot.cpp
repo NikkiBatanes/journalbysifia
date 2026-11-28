@@ -75,6 +75,15 @@ int main(int argc, char **argv) {
     expectFailure([&] { read(std::string(32, 'f'), manifest); });
     expectFailure([&] { read(code, "{}"); });
     expectFailure([&] { js::sourcesFrom(rows, "file:///different/"); });
+    jpeg.back() = 'B';
+    std::ofstream(dir + "/" + sources[0].name, std::ios::binary).write(jpeg.data(), jpeg.size());
+    expectFailure([&] { js::roundTrip(dir.c_str(), prefix.c_str(), manifest, sources); });
+    js::check(unlink((dir + "/" + sources[0].name).c_str()) == 0);
+    expectFailure([&] { js::roundTrip(dir.c_str(), prefix.c_str(), manifest, sources); });
+    // A completed export must still open after both picker copies are gone.
+    js::check(unlink((dir + "/" + sources[1].name).c_str()) == 0);
+    read(code, manifest);
+    inspect();
     auto corrupted = bytes;
     corrupted[corrupted.size()/2] ^= 1;
     for (const auto &invalid : {bytes + "!", bytes.substr(0, bytes.size()-1), corrupted}) {
@@ -82,11 +91,6 @@ int main(int argc, char **argv) {
       expectFailure([&] { read(code, manifest); });
       expectFailure(inspect);
     }
-    jpeg.back() = 'B';
-    std::ofstream(dir + "/" + sources[0].name, std::ios::binary).write(jpeg.data(), jpeg.size());
-    expectFailure([&] { js::roundTrip(dir.c_str(), prefix.c_str(), manifest, sources); });
-    js::check(unlink((dir + "/" + sources[0].name).c_str()) == 0);
-    expectFailure([&] { js::roundTrip(dir.c_str(), prefix.c_str(), manifest, sources); });
     std::cout << "Snapshot round trip and rejection checks passed\n";
     return 0;
   } catch (const std::exception &error) {

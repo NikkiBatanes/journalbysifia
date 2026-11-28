@@ -1,3 +1,5 @@
+import {backupBlockCollections} from '../services/journalBackupPhotoBlocks';
+import {resolveJournalPhoto, isManagedJournalPhoto} from '../storage/journalManagedPhoto';
 import {JOURNAL_BACKUP_ARCHIVE_LIMITS} from '../services/journalBackupArchiveContract';
 import type {JournalBackupInventory} from '../services/journalBackupInventory';
 
@@ -11,9 +13,7 @@ export async function inspectJournalPhotoReferences(inventory: JournalBackupInve
     for (const entry of records) {
       if (entry.deleted) {continue;}
       counts.entries++;
-      const blocks = entry.metadata?.journalBlocks;
-      if (!Array.isArray(blocks)) {continue;}
-      for (const block of blocks) {
+      for (const block of backupBlockCollections(entry).flatMap(group => group.blocks)) {
         if (block?.kind !== 'photo') {continue;}
         counts.references++;
         const uri = block.uri;
@@ -26,11 +26,13 @@ export async function inspectJournalPhotoReferences(inventory: JournalBackupInve
           throw new Error('Photo count exceeds the archive limit');
         }
         checked.add(uri);
-        if (uri.length > 4096 || !uri.startsWith('file:///')) {
+        if (uri.length > 4096 || (!uri.startsWith('file:///') && !isManagedJournalPhoto(uri))) {
           counts.unsupported++;
           continue;
         }
-        const size = await inspect(uri, remaining);
+        let file: string;
+        try {file = await resolveJournalPhoto(uri);} catch {counts.unreadable++; continue;}
+        const size = await inspect(file, remaining);
         if (Number.isSafeInteger(size) && size > 0 && size <= remaining && size <= JOURNAL_BACKUP_ARCHIVE_LIMITS.maxAssetBytes) {
           counts.readable++;
           remaining -= size;

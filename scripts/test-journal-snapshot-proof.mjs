@@ -1,0 +1,388 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { verifySnapshotProof } from '../supabase/functions/_shared/journalSnapshotProof.ts';
+
+import { handleJournalCloudPrepare } from '../supabase/functions/_shared/journalCloudPrepareHandler.ts';
+
+// The native signer must accept these operations with an empty ciphertext.
+for (const [platform, path, end] of [
+  ['iOS', '../ios/JournalArchiveCrypto/Sources/JournalArchiveCrypto.mm', 'if (![[NSUUID'],
+  ['Android', '../android/app/src/main/java/app/journal/sifia/archivecrypto/JournalArchiveCryptoModule.kt', 'require(message.length'],
+]) {
+  const implementation = readFileSync(new URL(path, import.meta.url), 'utf8');
+  const start = implementation.indexOf('withoutArchive =');
+  const stop = implementation.indexOf(end, start);
+  assert.ok(start >= 0 && stop > start, platform + ' signing guard');
+  const operations = implementation.slice(start, stop).match(/journal-cloud\/[a-z-]+\/v1/g) ?? [];
+  assert.deepEqual(operations.sort(), [
+    'journal-cloud/download-practice/v1', 'journal-cloud/enroll-practice/v1', 'journal-cloud/first-device/v1', 'journal-cloud/lost-device/v1', 'journal-cloud/vault-recovery/v1',
+  ], platform + ' operations allowed without archive bytes');
+}
+
+const owner = '550e8400-e29b-41d4-a716-446655440000';
+const audience = 'journal-test';
+const challenge = crypto.randomUUID();
+const snapshot = crypto.randomUUID();
+const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const { x, y } = publicKey.export({ format: 'jwk' });
+const rawKey = Buffer.concat([Buffer.from([4]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]);
+const hash = 'aa'.repeat(32);
+const payload = JSON.stringify(['journal-cloud/prepare-snapshot/v1', audience, owner, challenge, snapshot, 123, hash]);
+const proof = {
+  publicKeyHex: rawKey.toString('hex'),
+  signatureHex: sign('sha256', Buffer.from(payload), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('hex'),
+  challengeId: challenge, snapshotId: snapshot, ciphertextBytes: 123, manifestSha256: hash,
+};
+assert.deepEqual(await verifySnapshotProof(owner, audience, proof), {
+  ownerId: owner, challengeId: challenge, snapshotId: snapshot, ciphertextBytes: 123,
+  manifestSha256: hash, fingerprint: createHash('sha256').update(rawKey).digest('hex'),
+});
+for (const change of [
+  { challengeId: crypto.randomUUID() }, { snapshotId: crypto.randomUUID() }, { ciphertextBytes: 124 },
+  { ciphertextBytes: 1.5 }, { manifestSha256: 'bb'.repeat(32) }, { signatureHex: '00'.repeat(64) },
+  { publicKeyHex: '04' + '00'.repeat(64) }, { signatureHex: 'aa' }, { manifestSha256: null },
+]) {
+  await assert.rejects(verifySnapshotProof(owner, audience, { ...proof, ...change }));
+}
+await assert.rejects(verifySnapshotProof(crypto.randomUUID(), audience, proof));
+await assert.rejects(verifySnapshotProof(owner, 'other-project', proof));
+console.log('Snapshot proof: valid signature and fingerprint verified; 11 invalid requests rejected.');
+
+const config = { url: 'https://example.invalid', anonKey: 'test-public', serviceRoleKey: 'test-service', audience };
+const fingerprint = createHash('sha256').update(rawKey).digest('hex');
+async function exercise({
+  body = JSON.stringify(proof), headers = { Authorization: 'Bearer test-session' },
+  expectedStatus, authResponse = Response.json({ id: owner }),
+  rpcResponse = Response.json(snapshot), expectedCalls = 2,
+}) {
+  const calls = [];
+  const request = new Request(config.url, { method: 'POST', headers, body });
+  const response = await handleJournalCloudPrepare(request, config, async (url, init) => {
+    calls.push([url.pathname, init]);
+    return calls.length === 1 ? authResponse : rpcResponse;
+  });
+  assert.equal(response.status, expectedStatus);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.equal(calls.length, expectedCalls);
+  if (calls.length) {
+    assert.equal(calls[0][0], '/auth/v1/user');
+    assert.equal(calls[0][1].headers.apikey, config.anonKey);
+    assert.equal(calls[0][1].headers.Authorization, 'Bearer test-session');
+  }
+  if (calls.length === 2) {
+    assert.equal(calls[1][0], '/rest/v1/rpc/journal_cloud_prepare_from_verified_device');
+    assert.equal(calls[1][1].headers.Authorization, 'Bearer ' + config.serviceRoleKey);
+    assert.equal(calls[1][1].headers.apikey, config.serviceRoleKey);
+    assert.deepEqual(JSON.parse(calls[1][1].body), {
+      p_owner: owner, p_fingerprint: '\\x' + fingerprint, p_challenge: challenge,
+      p_snapshot: snapshot, p_bytes: 123, p_manifest_sha256: '\\x' + hash,
+    });
+  }
+  if (response.ok) assert.deepEqual(await response.json(), { snapshotId: snapshot, status: 'prepared' });
+}
+await exercise({ body: JSON.stringify({ ...proof, ownerId: crypto.randomUUID() }), expectedStatus: 200 });
+await exercise({ headers: {}, expectedStatus: 401, expectedCalls: 0 });
+await exercise({ body: 'invalid JSON', expectedStatus: 400, expectedCalls: 0 });
+await exercise({ body: 'x'.repeat(4097), expectedStatus: 413, expectedCalls: 0 });
+await exercise({ headers: { Authorization: 'Bearer test-session', 'Content-Length': '4097' }, expectedStatus: 413, expectedCalls: 0 });
+await exercise({ authResponse: new Response(null, { status: 401 }), expectedStatus: 401, expectedCalls: 1 });
+await exercise({ authResponse: new Response(null, { status: 503 }), expectedStatus: 503, expectedCalls: 1 });
+await exercise({ authResponse: Response.json({ id: owner, is_anonymous: true }), expectedStatus: 403, expectedCalls: 1 });
+await exercise({ authResponse: Response.json({ id: crypto.randomUUID() }), expectedStatus: 403, expectedCalls: 1 });
+await exercise({ body: JSON.stringify({ ...proof, ciphertextBytes: 124 }), expectedStatus: 403, expectedCalls: 1 });
+for (const [code, expectedStatus] of [['42501', 403], ['23514', 409], ['22023', 409], ['unexpected', 503]]) {
+  await exercise({ rpcResponse: Response.json({ code }, { status: 400 }), expectedStatus });
+}
+await exercise({ rpcResponse: Response.json(crypto.randomUUID()), expectedStatus: 503 });
+console.log('Snapshot preparation HTTP handler: 15 scenarios passed with mocked Auth and database responses.');
+
+let file = Buffer.from([1, 2, 3, 4]);
+let fileHash = createHash('sha256').update(file).digest('hex');
+const fileProof = {
+  ...proof, ciphertextBytes: file.length, manifestSha256: fileHash, ciphertext: file.toString('base64'),
+};
+const fileOperation = 'journal-cloud/upload-practice/v1';
+const signFile = (op, id) => sign('sha256', Buffer.from(JSON.stringify(
+  [op, audience, owner, id, snapshot, file.length, fileHash])),
+  { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('hex');
+async function uploadCase({ change = {}, op = fileOperation, email = 'test@sifia.app',
+  quota = true, writeStatus = 200, stored, readStatus = 200, confirmationStatus = 200, status = 200, count = 5, binary = false, payload = file } = {}) {
+  const id = crypto.randomUUID();
+  const body = { ...fileProof, ciphertextBytes: file.length, manifestSha256: fileHash, challengeId: id, signatureHex: signFile(op, id), ...change };
+  const headers = { Authorization: 'Bearer test-session' };
+  if (binary) {
+    delete body.ciphertext;
+    headers['Content-Type'] = 'application/octet-stream';
+    headers['X-Journal-Proof'] = JSON.stringify(body);
+  }
+  let storedBytes = stored;
+  const calls = [];
+  const path = 'journal-cloud-signed-practice/' + owner + '/' + snapshot + '.bin';
+  const response = await handleJournalCloudPrepare(new Request(config.url, {
+    method: 'POST', headers, body: binary ? payload : JSON.stringify(body),
+  }), config, async (url, init) => {
+    calls.push(url.pathname);
+    switch (url.pathname) {
+      case '/auth/v1/user':
+        return Response.json({ id: owner, email, email_confirmed_at: '2026-01-01' });
+      case '/rest/v1/rpc/journal_cloud_prepare_from_verified_device':
+        assert.equal(JSON.parse(init.body).p_bytes, file.length);
+        return quota ? Response.json(snapshot) : Response.json({ code: '23514' }, { status: 400 });
+      case '/rest/v1/rpc/journal_cloud_confirm_practice_upload':
+        assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_snapshot: snapshot, p_verified_bytes: file.length, p_verified_sha256: '\\x'+fileHash});
+        return Response.json(snapshot, {status: confirmationStatus});
+      case '/storage/v1/object/' + path:
+        assert.equal(init.method, 'POST');
+        assert.equal(init.headers['x-upsert'], 'false');
+        assert.equal(init.headers.Authorization, 'Bearer ' + config.serviceRoleKey);
+        assert.deepEqual(Buffer.from(init.body), file);
+        if (writeStatus === 200 && storedBytes === undefined) storedBytes = Buffer.from(init.body);
+        return new Response(null, { status: writeStatus });
+      case '/storage/v1/object/authenticated/' + path:
+        return new Response(storedBytes, { status: readStatus });
+      default:
+        throw new Error('Unexpected route');
+    }
+  }, 'practice-upload');
+  assert.equal(response.status, status);
+  assert.equal(calls.length, count);
+  if (response.ok) assert.deepEqual(await response.json(), { snapshotId: snapshot, status: 'stored', verifiedBytes: file.length });
+  return storedBytes;
+}
+await uploadCase();
+await uploadCase({ email: 'journal-first-device-qa-26@example.org' });
+await uploadCase({ confirmationStatus: 503, status: 503 });
+await uploadCase({ writeStatus: 409, stored: file });
+await uploadCase({ stored: Buffer.from([1, 2, 3, 9]), status: 409, count: 4 });
+await uploadCase({ readStatus: 404, status: 503, count: 4 });
+await uploadCase({ change: { ciphertext: 'BAQDBA==' }, status: 400, count: 1 });
+await uploadCase({ op: 'journal-cloud/prepare-snapshot/v1', status: 403, count: 1 });
+await uploadCase({ email: 'different@example.invalid', status: 403, count: 1 });
+await uploadCase({ quota: false, status: 409, count: 2 });
+console.log('Signed practice upload: 10 HTTP scenarios passed with simulated Auth, quota and Storage.');
+
+async function downloadCase({ operation = 'journal-cloud/download-practice/v1', allowed = true,
+  email = 'test@sifia.app', selection = snapshot, saved = file, metadata = {bytes: file.length, sha256: fileHash}, expected = 200, callsExpected = 3, binary = false } = {}) {
+  const id = crypto.randomUUID();
+  const message = JSON.stringify([operation, audience, owner, id, selection]);
+  const body = JSON.stringify({challengeId: id, snapshotId: selection, publicKeyHex: proof.publicKeyHex,
+    signatureHex: sign('sha256', Buffer.from(message), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex')});
+  const paths = [];
+  const response = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
+    headers: {Authorization: 'Bearer test-session', Accept: binary ? 'application/octet-stream' : 'application/json'}, body}), config, async (url, init) => {
+    paths.push(url.pathname);
+    if (url.pathname === '/auth/v1/user') return Response.json({id: owner, email, email_confirmed_at: '2026-01-01'});
+    const latest = selection === 'latest';
+    const list = selection === 'versions';
+    const rpc = email === 'journal-first-device-qa-26@example.org' ? (list ? 'journal_cloud_list_first_phone_backups' : 'journal_cloud_authorize_first_phone_download') : list ? 'journal_cloud_list_practice_backups' : latest ? 'journal_cloud_authorize_latest_practice_download' : 'journal_cloud_authorize_practice_download';
+    if (url.pathname === '/rest/v1/rpc/' + rpc) {
+      assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x'+fingerprint, p_challenge: id, ...(latest || list ? {} : {p_snapshot: snapshot})});
+      return allowed ? Response.json(metadata) : Response.json({code:'42501'}, {status:403});
+    }
+    assert.equal(url.pathname, '/storage/v1/object/authenticated/journal-cloud-signed-practice/'+owner+'/'+snapshot+'.bin');
+    return new Response(saved);
+  }, 'practice-download');
+  assert.equal(response.status, expected);
+  assert.equal(paths.length, callsExpected);
+  if (response.ok && selection === 'versions') assert.deepEqual((await response.json()).versions, metadata);
+  else if (response.ok && binary) {
+    assert.equal(response.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(response.headers.get('x-journal-snapshot-id'), snapshot);
+    assert.equal(response.headers.get('x-journal-sha256'), fileHash);
+    const result = Buffer.from(await response.arrayBuffer());
+    assert.deepEqual(result, file);
+    return result;
+  } else if (response.ok) assert.deepEqual(await response.json(), {snapshotId:snapshot, ciphertext:file.toString('base64'), sha256:fileHash, verifiedBytes:file.length});
+}
+await downloadCase();
+await downloadCase({email:'journal-first-device-qa-26@example.org'});
+await downloadCase({email:'journal-first-device-qa-26@example.org', selection:'latest', expected:403, callsExpected:1});
+await downloadCase({email:'different@example.invalid', expected:403, callsExpected:1});
+await downloadCase({operation:fileOperation, expected:403, callsExpected:1});
+await downloadCase({allowed:false, expected:403, callsExpected:2});
+await downloadCase({metadata:{bytes:16385,sha256:fileHash}, expected:503, callsExpected:2});
+await downloadCase({saved:Buffer.from([4,3,2,1]), expected:409});
+await downloadCase({saved:Buffer.from([1]), expected:409});
+await downloadCase({selection:'latest', metadata:{bytes:file.length, sha256:fileHash, snapshotId:snapshot}});
+await downloadCase({selection:'latest', metadata:{bytes:file.length, sha256:fileHash}, expected:503, callsExpected:2});
+await downloadCase({selection:'latest', allowed:false, expected:403, callsExpected:2});
+console.log('Signed practice download: 12 HTTP scenarios passed.');
+
+for (const metadata of [[], [{snapshotId:snapshot, createdAt:'2026-11-28T03:00:00Z', bytes:2141}]]) {
+  await downloadCase({email:'journal-first-device-qa-26@example.org', selection:'versions', metadata, callsExpected:2});
+}
+await downloadCase({email:'journal-first-device-qa-26@example.org', selection:'versions', allowed:false, expected:403, callsExpected:2});
+await downloadCase({selection:'versions', metadata:[{snapshotId:snapshot,createdAt:'2026-11-27T14:20:00Z',bytes:2141}], callsExpected:2});
+await downloadCase({selection:'versions', allowed:false, expected:403, callsExpected:2});
+await downloadCase({selection:'versions', metadata:[{snapshotId:snapshot}], expected:503, callsExpected:2});
+console.log('Signed practice version listing: 6 HTTP scenarios passed.');
+
+// Optional host-generated encrypted PNG archive and its destination, for native recovery.
+const [source, destination] = process.argv.slice(2);
+file = source ? readFileSync(source) : Buffer.alloc(1920000, 0xa5);
+assert.ok(file.length > 16384 && file.length <= 2 * 1024 * 1024);
+fileHash = createHash('sha256').update(file).digest('hex');
+const storedArchive = await uploadCase({binary: true});
+await uploadCase({binary: true, writeStatus: 409, stored: storedArchive});
+await uploadCase({binary: true, payload: file.subarray(1), status: 400, count: 1});
+const corrupt = Buffer.from(file);
+corrupt[corrupt.length - 1] ^= 1;
+await uploadCase({binary: true, payload: corrupt, status: 400, count: 1});
+await uploadCase({binary: true, stored: corrupt, status: 409, count: 4});
+const received = await downloadCase({binary: true, saved: storedArchive});
+await downloadCase({binary: true, saved: corrupt, expected: 409});
+await downloadCase({binary: true, allowed: false, expected: 403, callsExpected: 2});
+file = Buffer.alloc(2 * 1024 * 1024 + 1);
+fileHash = createHash('sha256').update(file).digest('hex');
+await uploadCase({binary: true, status: 413, count: 1});
+if (destination) writeFileSync(destination, received, {flag: 'wx', mode: 0o600});
+console.log('Binary practice transfer: 9 cases passed using simulated services.');
+
+const newPhone = generateKeyPairSync('ec', {namedCurve: 'prime256v1'});
+const newKey = newPhone.publicKey.export({format: 'jwk'});
+const newPublic = Buffer.concat([Buffer.from([4]), Buffer.from(newKey.x,'base64url'), Buffer.from(newKey.y,'base64url')]);
+const pairingMessage = JSON.stringify(['journal-cloud/enroll-practice/v1', audience, owner, challenge,
+  proof.publicKeyHex, newPublic.toString('hex')]);
+function pairingSignature(key) {
+  return sign('sha256', Buffer.from(pairingMessage), {key, dsaEncoding: 'ieee-p1363'}).toString('hex');
+}
+const pair = {challengeId: challenge, approver: {publicKeyHex: proof.publicKeyHex, signatureHex: pairingSignature(privateKey)},
+  candidate: {publicKeyHex: newPublic.toString('hex'), signatureHex: pairingSignature(newPhone.privateKey)}};
+const candidateFingerprint = createHash('sha256').update(newPublic).digest('hex');
+async function enrollmentCase({body = pair, account = owner, email = 'test@sifia.app', audienceOverride = audience,
+  dbAllows = true, expectedStatus = 200, expectedCalls = 2} = {}) {
+  let calls = 0;
+  const response = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
+    headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(body)}), {...config, audience: audienceOverride},
+    async (url, init) => {
+      calls++;
+      if (url.pathname === '/auth/v1/user') return Response.json({id: account, email, email_confirmed_at: '2026-01-01'});
+      assert.equal(url.pathname, '/rest/v1/rpc/journal_cloud_enroll_practice_device');
+      assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_approver: '\\x'+fingerprint,
+        p_candidate: '\\x'+candidateFingerprint, p_challenge: challenge});
+      return dbAllows ? Response.json(true) : Response.json({code: '42501'}, {status: 403});
+    }, 'practice-enroll');
+  assert.equal(response.status, expectedStatus);
+  assert.equal(calls, expectedCalls);
+  if (response.ok) assert.deepEqual(await response.json(), {status: 'enrolled', fingerprint: candidateFingerprint});
+}
+await enrollmentCase();
+await enrollmentCase({dbAllows: false, expectedStatus: 403});
+for (const change of [{body: {...pair, approver: pair.candidate}}, {body: {...pair, candidate: pair.approver}},
+  {body: {...pair, challengeId: crypto.randomUUID()}}, {body: {...pair, candidate: {...pair.candidate, signatureHex: proof.signatureHex}}},
+  {body: {...pair, approver: pair.candidate, candidate: pair.approver}}, {account: crypto.randomUUID()},
+  {audienceOverride: 'different-project'}, {email: 'other@example.org'}]) {
+  await enrollmentCase({...change, expectedStatus: 403, expectedCalls: 1});
+}
+console.log('Two-device practice enrollment: 10 HTTP scenarios passed with two generated keys and simulated Auth/database.');
+
+const recoveryWrapper = {vaultId: snapshot, wrapped: '01' + 'ab'.repeat(72), fingerprint: hash};
+function recoveryRequest(action) {
+  const message = ['journal-cloud/vault-recovery/v1', audience, owner, challenge, action];
+  if (action === 'save') message.push(snapshot, recoveryWrapper.wrapped, hash);
+  return {action, challengeId: challenge, publicKeyHex: proof.publicKeyHex,
+    signatureHex: sign('sha256', Buffer.from(JSON.stringify(message)),
+      {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex'),
+    ...(action === 'save' && {wrapper: recoveryWrapper})};
+}
+async function recoveryCase(request, rpcValue, expectedStatus, expectedBody, dbStatus = 200, expectedCalls = 2) {
+  let calls = 0;
+  const response = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
+    headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(request)}), config, async (url, init) => {
+    calls++;
+    if (calls === 1) return Response.json({id: owner, email: 'test@sifia.app', email_confirmed_at: '2026-01-01'});
+    assert.equal(url.pathname, '/rest/v1/rpc/journal_cloud_' + request.action + '_practice_vault_recovery');
+    assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_device: '\\x' + fingerprint, p_challenge: challenge,
+      ...(request.action === 'save' && {p_vault: snapshot, p_wrapped: '\\x' + recoveryWrapper.wrapped, p_digest: '\\x' + hash})});
+    return Response.json(rpcValue, {status: dbStatus});
+  }, 'practice-recovery');
+  assert.equal(calls, expectedCalls);
+  assert.equal(response.status, expectedStatus);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  if (expectedBody) assert.deepEqual(await response.json(), expectedBody);
+}
+const saveRecovery = recoveryRequest('save');
+const readRecovery = recoveryRequest('read');
+await recoveryCase(saveRecovery, snapshot, 200, {vaultId: snapshot});
+await recoveryCase(readRecovery, recoveryWrapper, 200, {wrapper: recoveryWrapper});
+await recoveryCase(readRecovery, null, 404);
+await recoveryCase(saveRecovery, {code: '23505'}, 409, undefined, 409);
+await recoveryCase(readRecovery, {code: '42501'}, 403, undefined, 403);
+await recoveryCase(readRecovery, {...recoveryWrapper, code: 'unexpected'}, 503);
+for (const request of [{...readRecovery, signatureHex: saveRecovery.signatureHex},
+  {...saveRecovery, wrapper: {...recoveryWrapper, vaultId: crypto.randomUUID()}},
+  {...saveRecovery, wrapper: {...recoveryWrapper, wrapped: '01' + 'bc'.repeat(72)}},
+  {...saveRecovery, wrapper: {...recoveryWrapper, fingerprint: 'ab'.repeat(32)}},
+  {...readRecovery, challengeId: crypto.randomUUID()}, {...saveRecovery, recoveryCode: 'unexpected'}]) {
+  await recoveryCase(request, null, 403, undefined, 200, 1);
+}
+console.log('Practice vault recovery: 12 signed-request and response cases passed using simulated Auth and RPC.');
+
+const recoveryKeys = generateKeyPairSync('ed25519');
+const verifierHex = Buffer.from(recoveryKeys.publicKey.export({format:'jwk'}).x,'base64url').toString('hex');
+const replacementMessage = Buffer.from(JSON.stringify(['journal-cloud/lost-device/v1', audience, owner, challenge, snapshot, proof.publicKeyHex]));
+const enrollment = {action:'enroll', publicKeyHex:proof.publicKeyHex, challengeId:challenge, vaultId:snapshot, verifierHex,
+  signatureHex:sign('sha256',replacementMessage,{key:privateKey,dsaEncoding:'ieee-p1363'}).toString('hex'),
+  recoverySignatureHex:sign(null,replacementMessage,recoveryKeys.privateKey).toString('hex')};
+async function replacementCase(body, expected, dbCalls, dbValue, dbStatus = 200) {
+  let writes = 0;
+  const response = await handleJournalCloudPrepare(new Request(config.url,{method:'POST',
+    headers:{Authorization:'Bearer test-session'},body:JSON.stringify(body)}),config,async (url,init) => {
+    if (url.pathname === '/auth/v1/user') return Response.json({id:owner,email:'test@sifia.app',email_confirmed_at:'2026-01-01'});
+    assert.equal(url.pathname,'/rest/v1/rpc/journal_cloud_replace_practice_device');
+    const finish = body.action === 'enroll';
+    assert.deepEqual(JSON.parse(init.body),{p_owner:owner,p_candidate:'\\x'+fingerprint,p_challenge:finish?challenge:null,
+      p_vault:finish?snapshot:null,p_verifier:finish?'\\x'+verifierHex:null});
+    writes++;
+    return Response.json(dbValue,{status:dbStatus});
+  },'practice-replacement');
+  assert.equal(response.status,expected); assert.equal(writes,dbCalls);
+}
+await replacementCase({action:'challenge',publicKeyHex:proof.publicKeyHex},200,1,{vaultId:snapshot,challengeId:challenge});
+await replacementCase(enrollment,200,1,{enrolled:true});
+await replacementCase(enrollment,403,1,{code:'42501'},403);
+for (const changed of [{challengeId:crypto.randomUUID()},{vaultId:crypto.randomUUID()},{publicKeyHex:'04'+'ab'.repeat(64)},
+  {recoverySignatureHex:'00'.repeat(64)},{signatureHex:'00'.repeat(64)},{verifierHex:'00'.repeat(32)},{p_owner:owner}]) {
+  await replacementCase({...enrollment,...changed},403,0,null);
+}
+console.log('Lost-phone recovery: 10 signed request cases passed with simulated Auth and database.');
+
+const firstDeviceCommitment = createHash('sha256').update(JSON.stringify(
+  [proof.publicKeyHex, recoveryWrapper.wrapped, hash, verifierHex])).digest('hex');
+const firstDeviceMessage = Buffer.from(JSON.stringify(['journal-cloud/first-device/v1', audience,
+  owner, challenge, snapshot, firstDeviceCommitment]));
+const firstConfirmation = {
+  action: 'confirm', publicKeyHex: proof.publicKeyHex, challengeId: challenge, wrapper: recoveryWrapper, verifierHex,
+  signatureHex: sign('sha256', firstDeviceMessage, {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex'),
+  recoverySignatureHex: sign(null, firstDeviceMessage, recoveryKeys.privateKey).toString('hex'),
+};
+async function firstDeviceCase(body, expectedStatus, expectedCalls, dbValue, dbStatus = 200, email = 'journal-first-device-qa-26@example.org') {
+  let calls = 0;
+  const result = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
+    headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(body)}), config, async (url, init) => {
+    if (url.pathname === '/auth/v1/user') return Response.json({id: owner, is_anonymous: false, email, email_confirmed_at: '2026-11-28'});
+    calls++;
+    const begin = body.action === 'challenge';
+    assert.equal(url.pathname, '/rest/v1/rpc/journal_cloud_' + (begin ? 'begin' : 'confirm') + '_first_device');
+    assert.equal(init.headers.Authorization, 'Bearer ' + config.serviceRoleKey);
+    assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_candidate: '\\x' + fingerprint,
+      ...(!begin && {p_challenge: challenge, p_vault: snapshot, p_wrapped: '\\x' + recoveryWrapper.wrapped,
+        p_digest: '\\x' + hash, p_verifier: '\\x' + verifierHex})});
+    return Response.json(dbValue, {status: dbStatus});
+  }, 'first-device');
+  assert.equal(result.status, expectedStatus);
+  assert.equal(calls, expectedCalls);
+  if (result.ok) assert.deepEqual(await result.json(), body.action === 'challenge' ? {challengeId: challenge} : {vaultId: snapshot});
+}
+await firstDeviceCase({action: 'challenge', publicKeyHex: proof.publicKeyHex}, 200, 1, challenge);
+await firstDeviceCase(firstConfirmation, 200, 1, snapshot);
+await firstDeviceCase(firstConfirmation, 403, 1, {code: '42501'}, 403);
+await firstDeviceCase(firstConfirmation, 503, 1, crypto.randomUUID());
+for (const change of [
+  {challengeId: crypto.randomUUID()}, {p_owner: owner}, {wrapper: {...recoveryWrapper, vaultId: crypto.randomUUID()}},
+  {wrapper: {...recoveryWrapper, wrapped: '01' + 'cd'.repeat(72)}}, {wrapper: {...recoveryWrapper, fingerprint: 'ab'.repeat(32)}},
+  {verifierHex: 'aa'.repeat(32)}, {signatureHex: enrollment.signatureHex}, {recoverySignatureHex: enrollment.recoverySignatureHex},
+]) await firstDeviceCase({...firstConfirmation, ...change}, 403, 0, null);
+await firstDeviceCase(firstConfirmation, 403, 0, null, 200, 'other@example.org');
+console.log('First-device registration: 13 cases passed with generated signatures and simulated Auth/database.');

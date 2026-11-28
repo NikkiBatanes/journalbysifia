@@ -1,5 +1,5 @@
 import type {JournalBackupArchiveManifestV1} from './journalBackupArchiveContract';
-import {validateArchivePhotoBlocks} from './journalBackupPhotoBlocks';
+import {backupBlockCollections, validateArchivePhotoBlocks} from './journalBackupPhotoBlocks';
 import {planJournalBackupRestore} from './journalBackupRestorePlan';
 
 const sections = ['journalRecords', 'reflectionRecords', 'prayerRecords'] as const;
@@ -10,6 +10,26 @@ type LocatedEntry = {entry: Entry; key: string; section: Section};
 type EntrySummary = {kind: string; date: string; title: string; excerpt: string; deleted: boolean; photos: number};
 export type ReviewItem = {id: string; reason: string; backup?: EntrySummary; device: EntrySummary[]};
 export type ReviewGroup = 'matching' | 'backupOnly' | 'deviceOnly' | 'review' | 'backupOnlyDeletions';
+
+export type EntryOwnership = {deleted?: unknown; server_id?: unknown; linked_account_id?: unknown; user_id?: unknown; sync_status?: unknown};
+export function isLocalEntry(entry: EntryOwnership) {
+  return !entry.deleted && entry.server_id == null && entry.linked_account_id == null && entry.user_id == null &&
+    (entry.sync_status == null || entry.sync_status === 'local');
+}
+
+// The offline editors mark every updated entry pending, even before account linking.
+export function isEditedOfflineEntry(entry: {sync_status?: unknown; version?: unknown; deleted?: unknown;
+  server_id?: unknown; user_id?: unknown; linked_account_id?: unknown}) {
+  return entry.sync_status === 'pending' && typeof entry.version === 'number' && Number.isSafeInteger(entry.version) &&
+    entry.version >= 2 && !entry.deleted && entry.server_id == null && entry.user_id == null && entry.linked_account_id == null;
+}
+
+export function sortedRecordJson(record: unknown) {
+  return JSON.stringify(record, (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {return value;}
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
+}
 
 function firstAuthoredLine(value: unknown): string | undefined {
   if (!Array.isArray(value)) {return undefined;}
@@ -38,8 +58,7 @@ function summarize({entry, section}: LocatedEntry): EntrySummary {
     const label = (typeof body === 'string' && body.trim()) || firstAuthoredLine(entry.metadata?.journalBlocks)?.trim() || '';
     excerpt = label.length > 100 ? label.slice(0, 99) + '…' : label;
   }
-  const blocks = entry.metadata?.journalBlocks;
-  const photos = Array.isArray(blocks) ? blocks.filter(block => block.kind === 'photo' && block.uri).length : 0;
+  const photos = backupBlockCollections(entry).flatMap(group => group.blocks).filter(block => block.kind === 'photo' && block.uri).length;
   const kind = {journalRecords: 'Journal entry', reflectionRecords: 'Reflection', prayerRecords: 'Prayer'}[section];
   return {kind, date: entry.selected_date, title, excerpt, deleted: !!entry.deleted, photos};
 }
@@ -64,29 +83,27 @@ function indexEntries(manifest: JournalBackupArchiveManifestV1) {
     }
   }
 
-  function photoIdentity(block: {uri: string}) {
-    const photo = photos.get(block.uri)!;
+  function photoIdentity(uri: string) {
+    const photo = photos.get(uri)!;
     return [photo.sha256, photo.byteLength, photo.mediaType];
   }
   function photoList(entry: Entry) {
-    const blocks = entry.metadata?.journalBlocks;
-    return Array.isArray(blocks) ? blocks.filter(block => block.kind === 'photo' && block.uri).map(photoIdentity) : [];
+    return backupBlockCollections(entry).flatMap(group => group.blocks.flatMap(block =>
+      block.kind === 'photo' && block.uri ? [photoIdentity(block.uri)] : []));
+  }
+  function normalizedEntry(entry: Entry, includePhotoIdentity: boolean) {
+    let normalized = isEditedOfflineEntry(entry) ? {...entry, sync_status: 'local' as const} : entry;
+    for (const group of backupBlockCollections(entry)) {
+      if (!group.blocks.some(block => block.kind === 'photo' && block.uri)) {continue;}
+      normalized = group.replace(normalized, group.blocks.map(block =>
+        block.kind === 'photo' && block.uri ? {...block, uri: includePhotoIdentity ? JSON.stringify(photoIdentity(block.uri)) : ''} : block));
+    }
+    return normalized;
   }
   function content(entry: Entry) {
-    const blocks: unknown = entry.metadata?.journalBlocks;
-    const normalized = Array.isArray(blocks) ? {
-      ...entry, metadata: {...entry.metadata, journalBlocks: blocks.map(block => {
-        if (block.kind !== 'photo' || !block.uri) {return block;}
-        // Archive object names can change on every export, even for the same photo.
-        return {...block, uri: photoIdentity(block)};
-      })},
-    } : entry;
-    return JSON.stringify(normalized, (_key, value) => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {return value;}
-      return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
-    });
+    return sortedRecordJson(normalizedEntry(entry, true));
   }
-  return {byId, byKey, content, photoList};
+  return {byId, byKey, content, photoList, authoredContent: (entry: Entry) => normalizedEntry(entry, false).content};
 }
 
 // An occupied singleton and an entry moved elsewhere may point to two separate device records.
@@ -112,7 +129,7 @@ export function reviewJournalBackupEntries(backup: JournalBackupArchiveManifestV
         if (!!sameId.entry.deleted !== !!record.entry.deleted) {reasons.push('One version is marked deleted.');}
         if (!record.entry.deleted && !sameId.entry.deleted) {
           if (item.backup?.title !== item.device[0].title) {reasons.push('The title differs.');}
-          if (record.entry.content !== sameId.entry.content || item.backup?.excerpt !== item.device[0].excerpt) {
+          if (incoming.authoredContent(record.entry) !== local.authoredContent(sameId.entry) || item.backup?.excerpt !== item.device[0].excerpt) {
             reasons.push('The entry content differs.');
           }
         }

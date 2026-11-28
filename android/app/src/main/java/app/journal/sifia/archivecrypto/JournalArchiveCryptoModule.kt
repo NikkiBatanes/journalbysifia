@@ -27,6 +27,9 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
       Thread(runnable, "journal-archive-crypto").apply { isDaemon = true }
     }
 
+  override fun isLocalBackupEnabled(): Boolean =
+    app.journal.sifia.BuildConfig.DEBUG || app.journal.sifia.BuildConfig.LOCAL_BACKUP_PREVIEW
+
   private external fun nativeSodiumVersion(): String
 
   private external fun nativeRunSyntheticSelfTest(): BooleanArray
@@ -128,7 +131,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
   override fun readLocalRestoreFrame(token: String, discard: Boolean, promise: Promise) {
     cryptoExecutor.execute {
       try {
-        check(app.journal.sifia.BuildConfig.DEBUG)
+        check(isLocalBackupEnabled())
         promise.resolve(requireNotNull(nativeReadLocalRestoreFrame(token, discard)))
       } catch (_: Exception) {
         promise.reject("RESTORE_FRAME_FAILED", "Reopen the test backup.")
@@ -148,7 +151,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
   private fun prepareLocalSnapshot(manifest: String, sources: String, code: String?, promise: Promise) {
     cryptoExecutor.execute {
       try {
-        check(app.journal.sifia.BuildConfig.DEBUG)
+        check(if (code == null) app.journal.sifia.BuildConfig.DEBUG else isLocalBackupEnabled())
         val directory = reactApplicationContext.cacheDir
         val base = android.net.Uri.fromFile(directory).toString().trimEnd('/') + "/"
         val utf8 = manifest.toByteArray(Charsets.UTF_8)
@@ -171,6 +174,45 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  private fun managedPhotoVault() = File(reactApplicationContext.noBackupFilesDir, "JournalManagedPhotos-v1").also {
+    check(it.isDirectory || it.mkdir())
+  }
+
+  private external fun nativeRestoreManagedPhotos(vault: String, token: String, key: String, sources: String): Boolean
+
+  override fun restoreManagedPhotos(token: String, deviceKey: String, sources: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(isLocalBackupEnabled())
+        check(nativeRestoreManagedPhotos(managedPhotoVault().absolutePath, token, deviceKey, sources))
+        promise.resolve(true)
+      } catch (_: Exception) {
+        promise.reject("RESTORE_MEDIA_FAILED", "Reopen the backup to restore its photos.")
+      }
+    }
+  }
+
+  private external fun nativeAccessManagedPhoto(vault: String, cache: String, leaf: String,
+                                               deviceKey: String, importing: Boolean): Boolean
+
+  override fun accessManagedPhoto(reference: String, deviceKey: String, importing: Boolean, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        val cache = reactApplicationContext.cacheDir
+        val pickerBase = android.net.Uri.fromFile(cache).toString().trimEnd('/') + "/rn_image_picker_lib_temp_"
+        val scheme = "journal-photo://"
+        val prefix = if (importing) pickerBase else scheme
+        require(reference.startsWith(prefix) && reference.length < 4096)
+        val leaf = reference.substring(prefix.length)
+        val vault = managedPhotoVault()
+        check(nativeAccessManagedPhoto(vault.absolutePath, cache.absolutePath, leaf, deviceKey, importing))
+        promise.resolve((if (importing) scheme else pickerBase) + leaf)
+      } catch (_: Exception) {
+        promise.reject("MANAGED_PHOTO_FAILED", "The encrypted journal photo could not be saved or opened.")
+      }
+    }
+  }
+
   private external fun nativeInspectPickerPhoto(directory: String, name: String, remaining: Long, describe: Boolean): String
 
   override fun inspectLocalPickerPhoto(uri: String, remainingBytes: Double, promise: Promise) =
@@ -182,7 +224,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
   private fun checkPickerPhoto(uri: String, remainingBytes: Double, describe: Boolean, promise: Promise) {
     cryptoExecutor.execute {
       try {
-        check(app.journal.sifia.BuildConfig.DEBUG)
+        check(if (describe) isLocalBackupEnabled() else app.journal.sifia.BuildConfig.DEBUG)
         val directory = reactApplicationContext.cacheDir
         val base = android.net.Uri.fromFile(directory).toString().trimEnd('/') + "/"
         val result = if (uri.startsWith(base) && uri.length - base.length in 1..80 &&
@@ -206,7 +248,8 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
 
   private fun pickDocument(exporting: Boolean, recoveryCode: String, entryCount: Int, promise: Promise,
                            local: Boolean = false, staged: File? = null) {
-    if (!app.journal.sifia.BuildConfig.DEBUG || !recoveryCode.matches(Regex("[0-9a-f]{32}"))) {
+    val enabled = if (local) isLocalBackupEnabled() else app.journal.sifia.BuildConfig.DEBUG
+    if (!enabled || !recoveryCode.matches(Regex("[0-9a-f]{32}"))) {
       staged?.delete()
       promise.reject("SAMPLE_DOCUMENT_DISABLED", "A development build and valid recovery code are required.")
       return
@@ -229,6 +272,156 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
         staged?.delete()
         pendingPick.compareAndSet(pick, null)
         promise.reject("SAMPLE_DOCUMENT_FAILED", "Could not present the file picker.")
+      }
+    }
+  }
+
+  private external fun nativePracticeVaultRecovery(vaultId: String, code: String, wrapped: String, creating: Boolean): String?
+
+  override fun practiceVaultRecovery(vaultId: String, code: String, wrapped: String, creating: Boolean, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        promise.resolve(requireNotNull(nativePracticeVaultRecovery(vaultId, code, wrapped, creating)))
+      } catch (_: Exception) {
+        promise.reject("VAULT_RECOVERY_FAILED", "The recovery code or practice vault details did not match.")
+      }
+    }
+  }
+
+  private external fun nativePracticeRecoveryVerifier(ownerId: String, vaultId: String, code: String): String?
+
+  override fun practiceRecoveryVerifier(ownerId: String, vaultId: String, code: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        promise.resolve(requireNotNull(nativePracticeRecoveryVerifier(ownerId, vaultId, code)))
+      } catch (_: Exception) {
+        promise.reject("VAULT_RECOVERY_FAILED", "Could not derive the practice recovery verifier.")
+      }
+    }
+  }
+
+  private external fun nativePracticeRecoverySignature(ownerId: String, vaultId: String, code: String, message: String): String?
+
+  override fun practiceRecoverySignature(ownerId: String, vaultId: String, code: String, message: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        promise.resolve(requireNotNull(nativePracticeRecoverySignature(ownerId, vaultId, code, message)))
+      } catch (_: Exception) {
+        promise.reject("VAULT_RECOVERY_FAILED", "Could not sign the practice recovery request.")
+      }
+    }
+  }
+
+  private external fun nativePracticeAccountVaultRecovery(ownerId: String, vaultId: String, code: String, wrapped: String, creating: Boolean): String?
+
+  override fun practiceAccountVaultRecovery(ownerId: String, vaultId: String, code: String, wrapped: String, creating: Boolean, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        promise.resolve(requireNotNull(nativePracticeAccountVaultRecovery(ownerId, vaultId, code, wrapped, creating)))
+      } catch (_: Exception) {
+        promise.reject("VAULT_RECOVERY_FAILED", "The recovery code or practice vault details did not match.")
+      }
+    }
+  }
+
+  private external fun nativeOpenPracticeVaultEntry(vaultId: String, secret: String, wrapped: String, entry: String, importing: Boolean): String?
+
+  override fun openPracticeVaultEntry(vaultId: String, secret: String, wrapped: String, entry: String, importing: Boolean, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        promise.resolve(requireNotNull(nativeOpenPracticeVaultEntry(vaultId, secret, wrapped, entry, importing)))
+      } catch (_: Exception) {
+        promise.reject("VAULT_RECOVERY_FAILED", "The recovery code or practice vault details did not match.")
+      }
+    }
+  }
+
+  private external fun nativeCloudPractice(directory: String, recoveryCode: String, encoded: String, creating: Boolean): String?
+
+  override fun practiceDeviceProof(ownerId: String, ciphertext: String, message: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        val maxBytes = 2 * 1024 * 1024 // Signed development rehearsal only.
+        require(java.util.UUID.fromString(ownerId).toString() == ownerId && ciphertext.length <= 4 * ((maxBytes + 2) / 3))
+        val withoutArchive = message.startsWith("[\"journal-cloud/download-practice/v1\",") ||
+          message.startsWith("[\"journal-cloud/vault-recovery/v1\",") ||
+          message.startsWith("[\"journal-cloud/first-device/v1\",") ||
+          message.startsWith("[\"journal-cloud/lost-device/v1\",") ||
+          message.startsWith("[\"journal-cloud/enroll-practice/v1\",")
+        require(message.length <= 512 && (message.isEmpty() || withoutArchive ||
+          message.startsWith("[\"journal-cloud/prepare-snapshot/v1\",") ||
+          message.startsWith("[\"journal-cloud/upload-practice/v1\",")))
+        val bytes = android.util.Base64.decode(ciphertext, android.util.Base64.DEFAULT)
+        require(bytes.size <= maxBytes && (bytes.isNotEmpty() || message.isEmpty() || withoutArchive))
+        val alias = "app.journal.sifia.qa.prepare.v1.$ownerId"
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (!store.containsAlias(alias)) {
+          val spec = android.security.keystore.KeyGenParameterSpec.Builder(alias,
+            android.security.keystore.KeyProperties.PURPOSE_SIGN)
+            .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
+            .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256).build()
+          java.security.KeyPairGenerator.getInstance("EC", "AndroidKeyStore").apply {
+            initialize(spec)
+            generateKeyPair()
+          }
+        }
+        val pub = store.getCertificate(alias).publicKey as java.security.interfaces.ECPublicKey
+        fun coordinate(value: java.math.BigInteger): ByteArray {
+          val bigEndian = value.toByteArray()
+          val offset = if (bigEndian.size == 33 && bigEndian[0] == 0.toByte()) 1 else 0
+          val length = bigEndian.size - offset
+          require(length in 1..32)
+          return ByteArray(32).also { bigEndian.copyInto(it, 32 - length, offset) }
+        }
+        val raw = byteArrayOf(4) + coordinate(pub.w.affineX) + coordinate(pub.w.affineY)
+        val signature = if (message.isEmpty()) byteArrayOf() else java.security.Signature.getInstance("SHA256withECDSA").run {
+          initSign(store.getKey(alias, null) as java.security.PrivateKey)
+          update(message.toByteArray(Charsets.UTF_8))
+          sign()
+        }
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+        fun hex(data: ByteArray) = data.joinToString("") { "%02x".format(it) }
+        promise.resolve(Arguments.createMap().apply {
+          putString("publicKeyHex", hex(raw))
+          putString("fingerprint", hex(sha.digest(raw)))
+          putString("digest", hex(sha.digest(bytes)))
+          putString("signatureDer", hex(signature))
+        })
+      } catch (_: Exception) {
+        promise.reject("PROOF_FAILED", "Could not use the device practice key.")
+      }
+    }
+  }
+
+  private external fun nativePracticeVaultSnapshot(directory: String, ownerId: String, vaultId: String, code: String,
+    wrapped: String, snapshotId: String, encoded: String, creating: Boolean): String?
+
+  override fun practiceVaultSnapshot(ownerId: String, vaultId: String, code: String, wrapped: String, snapshotId: String,
+    encoded: String, creating: Boolean, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        promise.resolve(requireNotNull(nativePracticeVaultSnapshot(reactApplicationContext.cacheDir.absolutePath,
+          ownerId, vaultId, code, wrapped, snapshotId, encoded, creating)))
+      } catch (_: Exception) {
+        promise.reject("VAULT_SNAPSHOT_FAILED", "Could not open the practice vault or snapshot.")
+      }
+    }
+  }
+
+  override fun cloudPracticeSnapshot(recoveryCode: String, encoded: String, creating: Boolean, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        promise.resolve(requireNotNull(nativeCloudPractice(reactApplicationContext.cacheDir.absolutePath, recoveryCode, encoded, creating)))
+      } catch (_: Exception) {
+        promise.reject("CLOUD_PRACTICE_FAILED", "Could not verify the practice archive and recovery code.")
       }
     }
   }

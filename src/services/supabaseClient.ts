@@ -3,6 +3,8 @@
  * Handles authentication, session persistence, and database connections
  */
 
+// The restore startup gate can load this client before App.tsx initializes.
+import 'react-native-url-polyfill/auto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Logger } from '../utils/ProductionLogger';
 import { createClient } from '@supabase/supabase-js';

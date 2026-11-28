@@ -69,6 +69,9 @@ export type JournalArchiveCryptoMediaPackagingEvidence = {
 };
 
 export interface Spec extends TurboModule {
+  isLocalBackupEnabled(): boolean;
+  restoreManagedPhotos(token: string, deviceKey: string, sources: string): Promise<boolean>;
+  accessManagedPhoto(reference: string, deviceKey: string, importing: boolean): Promise<string>;
   saveLocalSnapshot(recoveryCode: string, manifest: string, sources: string): Promise<string>;
   readLocalRestoreFrame(token: string, discard: boolean): Promise<string>;
   openLocalSnapshot(recoveryCode: string): Promise<string>;
@@ -88,6 +91,16 @@ export interface Spec extends TurboModule {
   importSharedPhotoTransfer(): Promise<string>;
   verifyTransferredPhotos(shared: string, sharedDigest: string, other: string, otherDigest: string): Promise<boolean>;
   checkRestoredPhotos(shared: string, sharedDigest: string, other: string, otherDigest: string): Promise<boolean>;
+  practiceDeviceProof(ownerId: string, ciphertext: string, message: string): Promise<{
+    publicKeyHex: string; fingerprint: string; digest: string; signatureDer: string;
+  }>;
+  practiceVaultRecovery(vaultId: string, code: string, wrapped: string, creating: boolean): Promise<string>;
+  practiceRecoveryVerifier(ownerId: string, vaultId: string, code: string): Promise<string>;
+  practiceRecoverySignature(ownerId: string, vaultId: string, code: string, message: string): Promise<string>;
+  practiceVaultSnapshot(ownerId: string, vaultId: string, code: string, wrapped: string, snapshotId: string, encoded: string, creating: boolean): Promise<string>;
+  practiceAccountVaultRecovery(ownerId: string, vaultId: string, code: string, wrapped: string, creating: boolean): Promise<string>;
+  openPracticeVaultEntry(vaultId: string, secret: string, wrapped: string, entry: string, importing: boolean): Promise<string>;
+  cloudPracticeSnapshot(recoveryCode: string, encoded: string, creating: boolean): Promise<string>;
   exportSyntheticTransfer(): Promise<string>;
   importSyntheticTransfer(): Promise<string>;
   getProviderEvidence(): Promise<JournalArchiveCryptoProviderEvidence>;

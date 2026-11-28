@@ -28,7 +28,7 @@ import ThemedText from '../components/common/ThemedText';
 import { withErrorBoundary } from '../components/ErrorBoundary/withErrorBoundary';
 import { triggerLightHaptic, triggerMediumHaptic, triggerSelectionHaptic, triggerSuccessHaptic } from '../utils/haptics';
 import { useAuth } from '../context/IndustryStandardAuthContext';
-import { toLocalDateString } from '../utils/date';
+import { fromLocalDateString, toLocalDateString } from '../utils/date';
 import { useCreatePrayer, useMarkPrayerRequestPrayed, useUpdatePrayer } from '../services/hooks/usePrayerData';
 import { analytics } from '../utils/analytics';
 import PlaybookMetaSection from '../components/journal/PlaybookMetaSection';
@@ -1219,7 +1219,7 @@ const PrayersForPeopleWalkthroughScreen: React.FC<Props> = ({ navigation, route 
 
   // Use selectedDate from route params or today's date
   const currentDate = new Date();
-  const selectedDate = route.params?.selectedDate ? new Date(route.params.selectedDate) : currentDate;
+  const selectedDate = route.params?.selectedDate ? fromLocalDateString(route.params.selectedDate) : currentDate;
   const dateStr = toLocalDateString(selectedDate);
   const draftType = selectedType?.id === 'prayer-request' || selectedType?.id === 'pray-for-someone' ? selectedType.id : null;
   const draftKey = draftType ? getPrayerDraftKey(draftType, dateStr, subtaskId) : null;

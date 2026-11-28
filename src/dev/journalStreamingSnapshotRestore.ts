@@ -1,3 +1,4 @@
+import {backupBlockCollections} from '../services/journalBackupPhotoBlocks';
 import {v4 as uuid} from 'uuid';
 import {practiceAdditionsDatabase} from './readPracticePhotoReflection';
 import {openRestoreSession, type RestoreDatabase} from './journalRestoreDatabase';
@@ -72,7 +73,7 @@ export async function restoreStreamedSnapshot(db: RestoreDatabase, document: str
         const referenced = new Set<string>();
         for (const op of additions.operations) {
           if (op.kind !== 'record') {continue;}
-          for (const block of JSON.parse(op.value).metadata?.journalBlocks ?? []) {
+          for (const block of backupBlockCollections(JSON.parse(op.value)).flatMap(group => group.blocks)) {
             if (block.kind === 'photo' && block.uri) {referenced.add(block.uri);}
           }
         }
@@ -134,4 +135,32 @@ export async function checkStreamedDeviceSnapshot(document: string, next: NextFr
     if (!(await db.execute('PRAGMA cipher_version')).rows[0]?.cipher_version) {throw new Error('Encrypted test journal unavailable');}
     return await restoreStreamedSnapshot(db, document, next, addMissing);
   } finally {db.close();}
+}
+
+// Restore the pinned cloud fixture into a new test journal, then reopen it
+// and compare every stored photo chunk, record and index against the archive.
+export async function verifyCloudPhotoRestore(document: string, reopenArchive: () => Promise<string>) {
+  if (!__DEV__ || !localSnapshotToken(document)) throw new Error('Expected authenticated cloud practice photo');
+  const {open} = require('@op-engineering/op-sqlite') as typeof import('@op-engineering/op-sqlite');
+  const {generateSpikeEncryptionKey} = require('../services/journalEncryptedStorageSpike') as typeof import('../services/journalEncryptedStorageSpike');
+  const archive = (require('../native/NativeJournalArchiveCrypto') as typeof import('../native/NativeJournalArchiveCrypto')).default;
+  const next: NextFrame = (token, discard) => archive.readLocalRestoreFrame(token, discard);
+  const options = {name: 'cloud-photo-practice-' + uuid() + '.sqlite', encryptionKey: generateSpikeEncryptionKey()};
+  let db = open(options);
+  try {
+    if (!(await db.execute('PRAGMA cipher_version')).rows[0]?.cipher_version) throw new Error('Encrypted practice journal unavailable');
+    const saved = await restoreStreamedSnapshot(db, document, next);
+    if (saved.photos !== 1 || saved.bytes !== 1921848) throw new Error('Unexpected practice photo');
+  } catch (error) {
+    db.delete();
+    throw error;
+  }
+  db.close();
+  db = open({...options, failOnCreate: true});
+  try {
+    const replay = await reopenArchive();
+    const checked = await restoreStreamedSnapshot(db, replay, next);
+    if (checked.photos !== 1 || checked.bytes !== 1921848) throw new Error('Practice photo did not reopen');
+    return 'large-photo';
+  } finally {db.delete();}
 }

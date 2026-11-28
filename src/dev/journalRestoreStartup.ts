@@ -1,10 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import {recoverInterruptedJournalBackupRestore} from '../services/journalBackupRestoreExecutor';
-import {localJournalMutations} from '../storage/journalMutationCoordinator';
-import {createJournalRestoreStorage} from '../storage/journalRestoreStorage';
+import {checkDeviceRestoreAtStartup} from '../storage/journalRestoreStorage';
 
-const deviceStorage = createJournalRestoreStorage('');
 export const relaunchDatabase = 'journal-restore-relaunch-probe-v1.sqlite';
 const fullPractice = 'large-local-entries-full';
 const pendingKey = 'journal:dev:restore-relaunch-pending:v1';
@@ -22,10 +19,10 @@ export async function releasePracticeStorageLimit() {
 }
 
 async function checkStartup() {
-  const recoveredDeviceJournal = await recoverInterruptedJournalBackupRestore(deviceStorage, localJournalMutations);
+  const recoveredDeviceJournal = await checkDeviceRestoreAtStartup();
   const pending = await AsyncStorage.getItem(pendingKey);
   if (pending === null) {
-    return recoveredDeviceJournal ? 'device-recovered' as const : 'idle' as const;
+    return recoveredDeviceJournal;
   }
   if (pending === 'large-local-entries' || pending === fullPractice) {
     const fixture = require('./journalLargeRestoreProbe') as typeof import('./journalLargeRestoreProbe');

@@ -94,6 +94,7 @@ android {
         def facebookAppId = project.env.get("FACEBOOK_APP_ID") ?: "966515746211770"
         def facebookClientToken = project.env.get("FACEBOOK_CLIENT_TOKEN") ?: ""
         applicationId "app.journal.sifia"
+        buildConfigField "boolean", "LOCAL_BACKUP_PREVIEW", (providers.gradleProperty("journalLocalBackupPreview").orNull == "true").toString()
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 4

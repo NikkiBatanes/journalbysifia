@@ -151,13 +151,13 @@ struct Reader {
   }
 };
 
-inline void verify(FILE *f, const std::string &code, std::string_view manifest, const std::vector<Source> &sources) {
-  Reader reader(f, code);
-  check(reader.next(maxManifest) == crypto_secretstream_xchacha20poly1305_TAG_PUSH &&
-        reader.plain.size() == manifest.size() && !memcmp(reader.plain.data(), manifest.data(), manifest.size()));
+template<typename Begin, typename Chunk, typename End>
+inline void verifiedPhotoFrames(Reader &reader, FILE *f, const std::vector<Source> &sources,
+                                Begin begin, Chunk chunk, End end) {
   for (const auto &source : sources) {
     long long length = 0;
     Hash hash;
+    begin(source);
     while (true) {
       const auto tag = reader.next(maxChunk);
       if (tag == crypto_secretstream_xchacha20poly1305_TAG_PUSH) { check(reader.plain.empty()); break; }
@@ -165,10 +165,19 @@ inline void verify(FILE *f, const std::string &code, std::string_view manifest, 
       length += static_cast<long long>(reader.plain.size());
       check(length <= source.length);
       hash.update(reader.plain.data(), reader.plain.size());
+      chunk(reader.plain);
     }
     check(length == source.length && hash.finish() == source.hash);
+    end(source);
   }
   check(reader.next(0) == crypto_secretstream_xchacha20poly1305_TAG_FINAL && fgetc(f) == EOF && !ferror(f));
+}
+
+inline void verify(FILE *f, const std::string &code, std::string_view manifest, const std::vector<Source> &sources) {
+  Reader reader(f, code);
+  check(reader.next(maxManifest) == crypto_secretstream_xchacha20poly1305_TAG_PUSH &&
+        reader.plain.size() == manifest.size() && !memcmp(reader.plain.data(), manifest.data(), manifest.size()));
+  verifiedPhotoFrames(reader, f, sources, [](const Source &) {}, [](const Bytes &) {}, [](const Source &) {});
 }
 
 // Read a selected archive using only its code. Report computed lengths and hashes

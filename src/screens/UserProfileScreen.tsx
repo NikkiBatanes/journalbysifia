@@ -4,6 +4,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import {
   AccessibilityInfo,
+  TurboModuleRegistry,
   View,
   Text,
   ScrollView,
@@ -91,7 +92,8 @@ interface Props {
   navigation: any;
 }
 
-const SampleLocalBackup = __DEV__ ? require('../dev/SampleLocalBackup').default : null;
+const LocalBackup = (__DEV__ || TurboModuleRegistry.get<import('../native/NativeJournalArchiveCrypto').Spec>('JournalArchiveCrypto')?.isLocalBackupEnabled?.())
+  ? require('../dev/SampleLocalBackup').default : null;
 
 const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   const noteBlockPreferenceSnapshot = useNoteBlockPreferences();
@@ -1497,7 +1499,7 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   const renderJournalCloudSection = () => (
     <View>
       <Text style={[styles.sectionLabel, styles.sectionLabelRight, font]}>ACCOUNT & DATA</Text>
-      {SampleLocalBackup && <View style={styles.menuContainer}><SampleLocalBackup /></View>}
+      {LocalBackup && <View style={styles.menuContainer}><LocalBackup /></View>}
       <View style={styles.menuContainer}>
         <TouchableOpacity
           style={[styles.menuItem, styles.menuItemSpaced]}

@@ -17,6 +17,7 @@ import {triggerLightHaptic} from '../../utils/haptics';
 import type {GuidedReflectionNote} from '../../types/guidedReflection';
 import {JOURNAL_BLOCK_GAP, type JournalBlock} from './shared/journalBlocks';
 import {NOTE_BLOCK_METRICS, getNoteBlockVisuals} from './shared/noteBlockTheme';
+import JournalPhotoSourcePicker from './shared/JournalPhotoSourcePicker';
 import ExpandableJournalPhoto from './shared/ExpandableJournalPhoto';
 
 const formatDuration = (millis = 0) => {
@@ -58,6 +59,8 @@ export default function ReflectionSpecialBlock({
 }) {
   const recordingRef = useRef(false);
   const soundRef = useRef<Sound | null>(null);
+  // Keep a dismissed picker mounted until its native library callback returns.
+  const [replacementPicker, setReplacementPicker] = useState<'unused' | 'open' | 'closed'>('unused');
   const [recording, setRecording] = useState(false);
   const [playing, setPlaying] = useState(false);
   const visuals = getNoteBlockVisuals(block.kind, tone);
@@ -271,10 +274,16 @@ export default function ReflectionSpecialBlock({
           alignSelf: 'stretch',
           marginBottom: JOURNAL_BLOCK_GAP,
         }}>
-        {!!block.uri && (
-          <ExpandableJournalPhoto
-            uri={block.uri}
-            imageStyle={{width: '100%', height: 220, borderRadius: 16}}
+        <ExpandableJournalPhoto
+          uri={block.uri}
+          imageStyle={{width: '100%', height: 220, borderRadius: 16}}
+          onReplace={() => setReplacementPicker('open')}
+        />
+        {replacementPicker !== 'unused' && (
+          <JournalPhotoSourcePicker
+            visible={replacementPicker === 'open'}
+            onClose={() => setReplacementPicker('closed')}
+            onImageSelected={image => onChange({uri: image.uri})}
           />
         )}
         <TouchableOpacity

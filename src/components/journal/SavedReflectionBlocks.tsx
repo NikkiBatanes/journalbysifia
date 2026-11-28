@@ -484,12 +484,10 @@ export const SavedReflectionBlocks = ({
     if (block.kind === 'photo') {
       return (
         <View key={block.id} style={styles.photoBlock}>
-          {!!block.uri && (
-            <ExpandableJournalPhoto
-              uri={block.uri}
-              imageStyle={[styles.photo, compact && styles.compactPhoto]}
-            />
-          )}
+          <ExpandableJournalPhoto
+            uri={block.uri}
+            imageStyle={[styles.photo, compact && styles.compactPhoto]}
+          />
           {!!block.text?.trim() && (
             <ThemedText
               numberOfLines={compact ? 2 : undefined}

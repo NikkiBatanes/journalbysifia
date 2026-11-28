@@ -260,12 +260,18 @@ const TodosExperience: React.FC<TodosExperienceProps> = ({
   const [showCompletion, setShowCompletion] = useState(false);
   const [completedItems, setCompletedItems] = useState<string[]>([]);
   const pendingResultRef = useRef<{ record: LocalJournalEntry | null; items: LocalJournalEntry[] } | null>(null);
+  const restoredDraftDate = useRef<string | null>(null);
   const clearDraft = useRoutineDraft(
     routineDraft?.routine ?? 'morning',
     routineDraft?.selectedDate ?? dateStr,
     routineDraft?.step ?? 'disabled-todos',
     todos,
-    draft => { if (routineDraft) {setTodos(draft);} },
+    draft => {
+      if (routineDraft) {
+        restoredDraftDate.current = dateStr;
+        setTodos(draft);
+      }
+    },
     Boolean(routineDraft),
   );
   const loadedDateRef = useRef<string | null>(null);
@@ -288,6 +294,7 @@ const TodosExperience: React.FC<TodosExperienceProps> = ({
   useEffect(() => {
     if (loadedDateRef.current === dateStr) {return;}
     loadedDateRef.current = dateStr;
+    restoredDraftDate.current = null;
     (async () => {
       let loaded: TodoItem[] = [];
       if (initialItems && initialItems.length > 0) {
@@ -311,6 +318,7 @@ const TodosExperience: React.FC<TodosExperienceProps> = ({
         }
       }
 
+      if (dateStr !== loadedDateRef.current || (!loaded.length && restoredDraftDate.current === dateStr)) {return;}
       const paddedTodos = [...loaded];
       while (paddedTodos.length < 3) {
         paddedTodos.push(emptyTodo());

@@ -1,0 +1,530 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {fromByteArray, toByteArray} from 'base64-js';
+import {openPracticeUploadQueue} from './practiceUploadQueue';
+import {getEnvironmentConfig} from '../config/environment';
+import {restoreTransferredFixture} from './journalArchiveTransferProbe';
+import archive from '../native/NativeJournalArchiveCrypto';
+import {supabase} from '../services/supabaseClient';
+
+// Device pairing and backup rehearsals use this confirmed test account.
+const qaEmail = 'test@sifia.app';
+const firstDeviceQA = 'journal-first-device-qa-26@example.org';
+const maxPhotoArchiveBytes = 2 * 1024 * 1024;
+type Practice = {owner: string; ciphertext: string; snapshotId: string};
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+async function rehearsalSession(expectedOwner?: string, email = qaEmail) {
+  if (!__DEV__) throw new Error('Development build required.');
+  const {data} = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new Error('Sign in with the cloud rehearsal account.');
+  const {data: verified, error} = await supabase.auth.getUser(token);
+  const owner = verified.user?.id;
+  if (error || !owner || !uuid.test(owner) || (expectedOwner !== undefined && owner !== expectedOwner) || verified.user?.email !== email) {
+    throw new Error('Use the designated cloud rehearsal account.');
+  }
+  return {token, owner};
+}
+
+// Apple Security and Android Keystore return DER. Web Crypto expects two
+// unsigned 32-byte coordinates, including leading zeroes for small integers.
+export function rawPracticeSignature(der: string): string {
+  const invalid = () => new Error('Invalid device signature encoding.');
+  if (!/^(?:[0-9a-f]{2}){8,72}$/.test(der) || der.slice(0, 2) !== '30'
+      || parseInt(der.slice(2, 4), 16) !== der.length / 2 - 2) throw invalid();
+  let offset = 4;
+  function integer() {
+    if (der.slice(offset, offset + 2) !== '02') throw invalid();
+    const length = parseInt(der.slice(offset + 2, offset + 4), 16);
+    offset += 4;
+    let value = der.slice(offset, offset + 2 * length);
+    if (!length || length > 33 || value.length !== 2 * length || parseInt(value.slice(0, 2), 16) >= 128) throw invalid();
+    offset += value.length;
+    if (value.startsWith('00')) {
+      if (length === 1 || parseInt(value.slice(2, 4), 16) < 128) throw invalid();
+      value = value.slice(2);
+    }
+    if (value.length > 64) throw invalid();
+    return value.padStart(64, '0');
+  }
+  const signature = integer() + integer();
+  if (offset !== der.length) throw invalid();
+  return signature;
+}
+
+export async function practiceFingerprint(sample: Practice) {
+  await rehearsalSession(sample.owner);
+  return (await archive.practiceDeviceProof(sample.owner, sample.ciphertext, '')).fingerprint;
+}
+
+export async function reservePracticeSnapshot(sample: Practice) {
+  return submitPracticeSnapshot(sample, false);
+}
+
+// One in-flight practice upload per installation. Persist only the ciphertext and
+// its immutable ID before requesting a reservation. A server confirmation can be
+// lost after the write, so an interrupted upload must retry the identical bytes.
+let uploading = false;
+export function uploadSignedPracticeSnapshot(sample?: Practice) {
+  return uploadQueuedPractice(sample, false);
+}
+
+export function uploadPracticePhotoArchive(sample: Practice) {
+  return uploadQueuedPractice(sample, true);
+}
+
+function checkPendingBytes(id: unknown, ciphertext: unknown, binary: boolean) {
+  const limit = binary ? maxPhotoArchiveBytes : 16384;
+  if (typeof id !== 'string' || !uuid.test(id) || typeof ciphertext !== 'string' ||
+      !ciphertext.length || ciphertext.length > 4 * Math.ceil(limit / 3)) {
+    throw new Error('The pending practice backup could not be read.');
+  }
+  const bytes = toByteArray(ciphertext);
+  if (!bytes.length || bytes.length > limit || fromByteArray(bytes) !== ciphertext) {
+    throw new Error('The pending practice backup has invalid encrypted bytes.');
+  }
+}
+
+async function uploadQueuedPractice(sample: Practice | undefined, binary: boolean) {
+  if (uploading) throw new Error('A practice upload is already running.');
+  uploading = true;
+  try {
+    const {owner} = await rehearsalSession(sample?.owner);
+    if (sample) checkPendingBytes(sample.snapshotId, sample.ciphertext, binary);
+    const legacyKey = 'journal:dev:pending-cloud-upload:v1:' + owner;
+    const saved = await AsyncStorage.getItem(legacyKey);
+    // Finish an interrupted upload from a previous build before accepting another.
+    if (saved !== null) {
+      const pending = JSON.parse(saved);
+      checkPendingBytes(pending?.snapshotId, pending?.ciphertext, false);
+      if (sample && (pending.snapshotId !== sample.snapshotId || pending.ciphertext !== sample.ciphertext)) {
+        throw new Error('Resume the earlier practice upload first.');
+      }
+      const bytes = await submitPracticeSnapshot({owner, snapshotId: pending.snapshotId, ciphertext: pending.ciphertext}, true);
+      await AsyncStorage.removeItem(legacyKey);
+      return bytes;
+    }
+    const db = await openPracticeUploadQueue();
+    try {
+      if (sample) {
+        await db.execute('INSERT INTO pending (owner,snapshotId,ciphertext,binary) VALUES (?,?,?,?) ON CONFLICT(owner) DO NOTHING',
+          [owner, sample.snapshotId, sample.ciphertext, binary ? 1 : 0]);
+      }
+      const [row] = (await db.execute('SELECT snapshotId,ciphertext,binary FROM pending WHERE owner=?', [owner])).rows;
+      if (!row) throw new Error('There is no interrupted practice upload on this device.');
+      const {snapshotId, ciphertext} = row;
+      if (typeof snapshotId !== 'string' || typeof ciphertext !== 'string' || (row.binary !== 0 && row.binary !== 1)) {
+        throw new Error('The pending practice backup could not be read.');
+      }
+      checkPendingBytes(snapshotId, ciphertext, row.binary === 1);
+      if (sample && (snapshotId !== sample.snapshotId || ciphertext !== sample.ciphertext)) {
+        throw new Error('Resume the earlier practice upload first.');
+      }
+      const bytes = await submitPracticeSnapshot({owner, snapshotId, ciphertext}, true, row.binary === 1);
+      await db.execute('DELETE FROM pending WHERE owner=? AND snapshotId=? AND ciphertext=?', [owner, snapshotId, ciphertext]);
+      return bytes;
+    } finally {
+      db.close();
+    }
+  } finally {
+    uploading = false;
+  }
+}
+
+async function submitPracticeSnapshot(sample: Practice, upload: boolean, binary = false) {
+  const {owner, audience, identity, headers, url, challenge} = await requestPracticeChallenge(sample.snapshotId, sample.ciphertext, sample.owner);
+  const encrypted = toByteArray(sample.ciphertext);
+  const bytes = encrypted.length;
+  if (binary && (bytes > maxPhotoArchiveBytes || !bytes)) throw new Error('Unexpected practice photo archive size.');
+  const operation = upload ? 'journal-cloud/upload-practice/v1' : 'journal-cloud/prepare-snapshot/v1';
+  const message = JSON.stringify([operation, audience, owner,
+    challenge, sample.snapshotId, bytes, identity.digest]);
+  const signed = await archive.practiceDeviceProof(sample.owner, sample.ciphertext, message);
+  if (signed.publicKeyHex !== identity.publicKeyHex || signed.digest !== identity.digest) {
+    throw new Error('The device key or practice archive changed. Prepare a new sample.');
+  }
+  const endpoint = upload ? 'journal-cloud-practice-upload' : 'journal-cloud-prepare';
+  const proof = {
+    publicKeyHex: signed.publicKeyHex, signatureHex: rawPracticeSignature(signed.signatureDer),
+    challengeId: challenge, snapshotId: sample.snapshotId, ciphertextBytes: bytes, manifestSha256: signed.digest,
+  };
+  const result = await fetch(url + '/functions/v1/' + endpoint, {
+    method: 'POST',
+    headers: binary ? {...headers, 'Content-Type': 'application/octet-stream', 'X-Journal-Proof': JSON.stringify(proof)} : headers,
+    body: binary ? encrypted : JSON.stringify({...proof, ...(upload ? {ciphertext: sample.ciphertext} : {})}),
+  });
+  if (!result.ok) throw new Error('Request unconfirmed. Retry with this same practice entry.');
+  const confirmation = await result.json();
+  if (confirmation?.status !== (upload ? 'stored' : 'prepared') || confirmation.snapshotId !== sample.snapshotId
+    || (upload && confirmation.verifiedBytes !== bytes)) {
+    throw new Error('The server did not confirm this practice entry.');
+  }
+  await rehearsalSession(sample.owner);
+  return bytes;
+}
+
+async function requestPracticeChallenge(snapshotId: string, ciphertext: string, expectedOwner?: string) {
+  if (!uuid.test(snapshotId) && (!['latest', 'versions'].includes(snapshotId) || ciphertext !== '')) throw new Error('Invalid rehearsal configuration.');
+  const {owner, audience, headers, url} = await practiceConnection(expectedOwner);
+  return requestDeviceChallenge(owner, audience, headers, url, ciphertext);
+}
+
+async function practiceConnection(expectedOwner?: string, email = qaEmail) {
+  const {token, owner} = await rehearsalSession(expectedOwner, email);
+  const env = getEnvironmentConfig();
+  const audience = /^https:\/\/([a-z0-9-]+)\.supabase\.co\/?$/.exec(env.SUPABASE_URL)?.[1];
+  if (!audience) throw new Error('Invalid rehearsal configuration.');
+  const url = env.SUPABASE_URL.replace(/\/$/, '');
+  const headers = {Authorization: 'Bearer ' + token, apikey: env.SUPABASE_ANON_KEY, 'Content-Type': 'application/json'};
+  return {owner, audience, headers, url};
+}
+
+async function requestDeviceChallenge(owner: string, audience: string, headers: Record<string, string>, url: string, ciphertext: string) {
+  const identity = await archive.practiceDeviceProof(owner, ciphertext, '');
+  const response = await fetch(url + '/rest/v1/rpc/journal_cloud_request_prepare_challenge', {
+    method: 'POST', headers, body: JSON.stringify({p_fingerprint: '\\x' + identity.fingerprint}),
+  });
+  if (!response.ok) throw new Error('Check the test device enrollment and its temporary cloud access, then retry.');
+  const challenge: unknown = await response.json();
+  if (typeof challenge !== 'string' || !uuid.test(challenge)) throw new Error('Unexpected device challenge.');
+  return {owner, audience, identity, headers, url, challenge};
+}
+
+async function signedPracticeRead(snapshotId: string, binary = false) {
+  const {owner, audience, identity, headers, url, challenge} = await requestPracticeChallenge(snapshotId, '');
+  const message = JSON.stringify(['journal-cloud/download-practice/v1', audience, owner, challenge, snapshotId]);
+  const device = await archive.practiceDeviceProof(owner, '', message);
+  if (identity.publicKeyHex !== device.publicKeyHex) throw new Error('The practice device key changed.');
+  const response = await fetch(url + '/functions/v1/journal-cloud-practice-download', {
+    method: 'POST', headers: binary ? {...headers, Accept: 'application/octet-stream'} : headers, body: JSON.stringify({challengeId: challenge, snapshotId,
+      publicKeyHex: device.publicKeyHex, signatureHex: rawPracticeSignature(device.signatureDer)}),
+  });
+  if (!response.ok) throw new Error('The signed practice download was not confirmed.');
+  return {owner, response};
+}
+
+const lastRestoreKey = (owner: string) => 'journal:dev:last-verified-cloud-restore:v1:' + owner;
+export type PracticeBackupVersion = {snapshotId: string; createdAt: string; bytes: number; lastRestoreCheckedHere?: true};
+
+export async function listPracticeBackups(): Promise<PracticeBackupVersion[]> {
+  const {owner, response} = await signedPracticeRead('versions');
+  const data = await response.json();
+  if (!Array.isArray(data?.versions) || data.versions.length > 10 || !data.versions.every((v: PracticeBackupVersion) =>
+    typeof v?.snapshotId === 'string' && uuid.test(v.snapshotId) && typeof v.createdAt === 'string' &&
+    Number.isFinite(Date.parse(v.createdAt)) && Number.isSafeInteger(v.bytes) && v.bytes > 0 && v.bytes <= maxPhotoArchiveBytes)) {
+    throw new Error('Unexpected backup history.');
+  }
+  // History remains available if the device cannot read its optional verification marker.
+  const lastVerified = await AsyncStorage.getItem(lastRestoreKey(owner)).catch(() => null);
+  await rehearsalSession(owner);
+  return data.versions.map(({snapshotId, createdAt, bytes}: PracticeBackupVersion) => ({
+    snapshotId, createdAt, bytes, ...(lastVerified === snapshotId ? {lastRestoreCheckedHere: true} : {}),
+  }));
+}
+
+export async function recoverSignedPracticeSnapshot(snapshotId: string, recoveryCode: string) {
+  if (!/^[a-f0-9]{32}$/.test(recoveryCode)) throw new Error('Enter the practice recovery code.');
+  if (snapshotId !== 'latest' && !uuid.test(snapshotId)) throw new Error('Invalid practice snapshot ID.');
+  const {owner, ciphertext, returnedId} = await readPracticePhotoArchive(snapshotId);
+  return verifyRestoredPracticeBackup(owner, returnedId, () => archive.cloudPracticeSnapshot(recoveryCode, ciphertext, false));
+}
+
+async function verifyRestoredPracticeBackup(owner: string, returnedId: string, openDocument: () => Promise<string>) {
+  const document = await openDocument();
+  await rehearsalSession(owner);
+  let entry: string;
+  if (document.includes('\n')) {
+    const {verifyCloudPhotoRestore} = require('./journalStreamingSnapshotRestore') as typeof import('./journalStreamingSnapshotRestore');
+    entry = await verifyCloudPhotoRestore(document, openDocument);
+  } else {
+    entry = await restoreTransferredFixture(document);
+  }
+  await rehearsalSession(owner);
+  try {
+    await AsyncStorage.setItem(lastRestoreKey(owner), returnedId);
+  } catch {
+    throw new Error('The backup reopened successfully, but this device could not save its verification status.');
+  }
+  return entry;
+}
+
+export async function downloadPracticePhotoArchive(snapshotId: string) {
+  return (await readPracticePhotoArchive(snapshotId)).ciphertext;
+}
+
+async function readPracticePhotoArchive(snapshotId: string) {
+  if (snapshotId !== 'latest' && !uuid.test(snapshotId)) throw new Error('Invalid practice snapshot ID.');
+  const {owner, response} = await signedPracticeRead(snapshotId, true);
+  const digest = response.headers.get('X-Journal-SHA256');
+  const returnedId = response.headers.get('X-Journal-Snapshot-Id');
+  if (!returnedId || !uuid.test(returnedId) || (snapshotId !== 'latest' && returnedId !== snapshotId) || !digest || !/^[a-f0-9]{64}$/.test(digest) ||
+      response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
+    throw new Error('Unexpected practice photo response.');
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.length || bytes.length > maxPhotoArchiveBytes) throw new Error('Unexpected practice photo archive size.');
+  const encoded = fromByteArray(bytes);
+  if ((await archive.practiceDeviceProof(owner, encoded, '')).digest !== digest) {
+    throw new Error('The downloaded photo archive differs from its stored digest.');
+  }
+  await rehearsalSession(owner);
+  return {owner, ciphertext: encoded, returnedId};
+}
+
+const enrollmentPublicKey = /^04[0-9a-f]{128}$/;
+function enrollmentMessage(owner: string, audience: string, challenge: string, approver: string, candidate: string) {
+  if (!uuid.test(challenge) || !enrollmentPublicKey.test(approver) || !enrollmentPublicKey.test(candidate) || approver === candidate) {
+    throw new Error('Pair two different practice installations.');
+  }
+  return JSON.stringify(['journal-cloud/enroll-practice/v1', audience, owner, challenge, approver, candidate]);
+}
+
+export async function getPracticePairingKey() {
+  const {owner} = await rehearsalSession();
+  const identity = await archive.practiceDeviceProof(owner, '', '');
+  await rehearsalSession(owner);
+  return identity.publicKeyHex;
+}
+
+export async function approvePracticeDevice(candidate: string) {
+  if (!enrollmentPublicKey.test(candidate)) throw new Error('Paste the public pairing key from the new device.');
+  const connection = await practiceConnection();
+  const {owner, audience, headers, url} = connection;
+  const {identity, challenge} = await requestDeviceChallenge(owner, audience, headers, url, '');
+  const message = enrollmentMessage(owner, audience, challenge, identity.publicKeyHex, candidate);
+  const signed = await archive.practiceDeviceProof(owner, '', message);
+  if (signed.publicKeyHex !== identity.publicKeyHex) throw new Error('Device key changed. Start pairing again.');
+  await rehearsalSession(owner);
+  return JSON.stringify({challengeId: challenge, approver: {publicKeyHex: signed.publicKeyHex,
+    signatureHex: rawPracticeSignature(signed.signatureDer)}});
+}
+
+export async function acceptPracticeApproval(approval: string) {
+  if (approval.length > 1024) throw new Error('Paste the approval from your trusted device.');
+  let invite;
+  try { invite = JSON.parse(approval); } catch { throw new Error('Paste the approval from your trusted device.'); }
+  if (typeof invite?.challengeId !== 'string' || !uuid.test(invite.challengeId) ||
+      typeof invite.approver?.publicKeyHex !== 'string' || !enrollmentPublicKey.test(invite.approver.publicKeyHex) ||
+      typeof invite.approver?.signatureHex !== 'string' || !/^[0-9a-f]{128}$/.test(invite.approver.signatureHex)) {
+    throw new Error('Paste the complete approval from your trusted device.');
+  }
+  const {owner, audience, headers, url} = await practiceConnection();
+  const identity = await archive.practiceDeviceProof(owner, '', '');
+  const message = enrollmentMessage(owner, audience, invite.challengeId, invite.approver.publicKeyHex, identity.publicKeyHex);
+  const signed = await archive.practiceDeviceProof(owner, '', message);
+  if (signed.publicKeyHex !== identity.publicKeyHex) throw new Error('Device key changed. Start pairing again.');
+  await rehearsalSession(owner);
+  const response = await fetch(url + '/functions/v1/journal-cloud-practice-enroll', {
+    method: 'POST', headers, body: JSON.stringify({challengeId: invite.challengeId, approver: invite.approver,
+      candidate: {publicKeyHex: signed.publicKeyHex, signatureHex: rawPracticeSignature(signed.signatureDer)}}),
+  });
+  if (!response.ok) throw new Error('Enrollment was not confirmed. Get a fresh approval from the trusted device.');
+  const result = await response.json();
+  if (result?.status !== 'enrolled' || result.fingerprint !== identity.fingerprint) throw new Error('Unexpected enrollment confirmation.');
+  await rehearsalSession(owner);
+}
+
+type RecoveryWrapper = {vaultId: string; wrapped: string; fingerprint: string};
+
+function validRecoveryWrapper(value: unknown): value is RecoveryWrapper {
+  if (!value || typeof value !== 'object') return false;
+  const w = value as Partial<RecoveryWrapper>;
+  return typeof w.vaultId === 'string' && uuid.test(w.vaultId)
+    && typeof w.wrapped === 'string' && /^01[0-9a-f]{144}$/.test(w.wrapped)
+    && typeof w.fingerprint === 'string' && /^[0-9a-f]{64}$/.test(w.fingerprint);
+}
+
+export async function createHostedPracticeVault(vaultId: string) {
+  return createAccountVault(vaultId, qaEmail);
+}
+
+async function createAccountVault(vaultId: string, email: string) {
+  if (!uuid.test(vaultId)) throw new Error('Invalid practice vault ID.');
+  const {owner} = await rehearsalSession(undefined, email);
+  const {code, wrapped, fingerprint} = JSON.parse(await archive.practiceAccountVaultRecovery(
+    owner.replace(/-/g, ''), vaultId.replace(/-/g, ''), '', '', true));
+  const wrapper = {vaultId, wrapped, fingerprint};
+  if (typeof code !== 'string' || !/^[a-f0-9]{64}$/.test(code) || !validRecoveryWrapper(wrapper)) {
+    throw new Error('Could not create a practice vault.');
+  }
+  await rehearsalSession(owner, email);
+  return {owner, wrapper, code: code as string};
+}
+
+async function checkHostedPracticeCode(owner: string, wrapper: RecoveryWrapper, input: string) {
+  const code = input.replace(/[-\s]/g, '').toLowerCase();
+  if (!validRecoveryWrapper(wrapper) || !/^[0-9a-f]{64}$/.test(code)) throw new Error('Check your saved recovery code.');
+  const actual = await archive.practiceAccountVaultRecovery(owner.replace(/-/g, ''), wrapper.vaultId.replace(/-/g, ''),
+    code, wrapper.wrapped, false);
+  if (actual !== wrapper.fingerprint) throw new Error('Practice vault key did not match.');
+}
+
+async function exchangePracticeWrapper(owner: string, saving?: RecoveryWrapper) {
+  const {audience, headers, url} = await practiceConnection(owner);
+  const {identity, challenge} = await requestDeviceChallenge(owner, audience, headers, url, '');
+  const action = saving ? 'save' : 'read';
+  const parts = ['journal-cloud/vault-recovery/v1', audience, owner, challenge, action];
+  // Allowlist the wire fields even when a caller supplies extra local state.
+  const wrapper = saving && {vaultId: saving.vaultId, wrapped: saving.wrapped, fingerprint: saving.fingerprint};
+  if (wrapper) parts.push(wrapper.vaultId, wrapper.wrapped, wrapper.fingerprint);
+  const signed = await archive.practiceDeviceProof(owner, '', JSON.stringify(parts));
+  if (signed.publicKeyHex !== identity.publicKeyHex) throw new Error('Device key changed. Retry recovery.');
+  await rehearsalSession(owner);
+  const response = await fetch(url + '/functions/v1/journal-cloud-practice-recovery', {
+    method: 'POST', headers, body: JSON.stringify({action, challengeId: challenge,
+      publicKeyHex: signed.publicKeyHex, signatureHex: rawPracticeSignature(signed.signatureDer), wrapper}),
+  });
+  if (response.status === 404) throw new Error('No practice vault has been saved yet.');
+  if (response.status === 409) throw new Error('Another practice vault is already saved for this account.');
+  if (!response.ok) throw new Error('The server could not confirm this recovery request.');
+  const data = await response.json();
+  await rehearsalSession(owner);
+  if (wrapper && data?.vaultId === wrapper.vaultId) return wrapper;
+  if (!wrapper && validRecoveryWrapper(data?.wrapper)) return data.wrapper as RecoveryWrapper;
+  throw new Error('Unexpected practice vault response.');
+}
+
+export async function saveHostedPracticeVault(owner: string, wrapper: RecoveryWrapper, code: string) {
+  await rehearsalSession(owner);
+  await checkHostedPracticeCode(owner, wrapper, code);
+  await exchangePracticeWrapper(owner, wrapper);
+}
+
+function normalizeVaultCode(input: string) {
+  const code = input.replace(/[-\s]/g, '').toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(code)) throw new Error('Enter your saved vault recovery code.');
+  return code;
+}
+
+export async function uploadVaultPracticePhoto(snapshotId: string, input: string) {
+  if (!uuid.test(snapshotId)) throw new Error('Invalid practice snapshot ID.');
+  const code = normalizeVaultCode(input);
+  const {owner} = await rehearsalSession();
+  const wrapper = await exchangePracticeWrapper(owner);
+  const prepared = JSON.parse(await archive.practiceVaultSnapshot(owner.replace(/-/g, ''), wrapper.vaultId.replace(/-/g, ''),
+    code, wrapper.wrapped, snapshotId.replace(/-/g, ''), '', true));
+  const bytes = await uploadPracticePhotoArchive({owner, snapshotId, ciphertext: prepared.ciphertext});
+  return {snapshotId, bytes};
+}
+
+export async function recoverVaultPracticePhoto(snapshotId: string, input: string) {
+  if (snapshotId !== 'latest' && !uuid.test(snapshotId)) throw new Error('Invalid practice snapshot ID.');
+  const code = normalizeVaultCode(input);
+  const {owner, ciphertext, returnedId} = await readPracticePhotoArchive(snapshotId);
+  const wrapper = await exchangePracticeWrapper(owner);
+  return verifyRestoredPracticeBackup(owner, returnedId, () => archive.practiceVaultSnapshot(
+    owner.replace(/-/g, ''), wrapper.vaultId.replace(/-/g, ''), code, wrapper.wrapped,
+    returnedId.replace(/-/g, ''), ciphertext, false));
+}
+
+export async function recoverHostedPracticeVault(code: string) {
+  const {owner} = await rehearsalSession();
+  const wrapper = await exchangePracticeWrapper(owner);
+  await checkHostedPracticeCode(owner, wrapper, code);
+  await rehearsalSession(owner);
+  return wrapper.vaultId;
+}
+
+// The replacement installation needs its own signed-in QA session and the
+// saved recovery code. The network payload contains public keys and signatures.
+export async function recoverPracticeVaultAfterDeviceLoss(input: string) {
+  const code = input.replace(/[-\s]/g, '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(code)) throw new Error('Check your saved recovery code.');
+  const {owner, audience, headers, url} = await practiceConnection();
+  const {publicKeyHex} = await archive.practiceDeviceProof(owner, '', '');
+  async function exchange(body: Record<string, string>) {
+    await rehearsalSession(owner);
+    const response = await fetch(url + '/functions/v1/journal-cloud-practice-replacement', {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+    if (body.action === 'challenge' && response.status === 403) return {alreadyEnrolledCheck: true};
+    if (!response.ok) throw new Error('The server could not approve this practice device.');
+    return response.json();
+  }
+  const pending = await exchange({action: 'challenge', publicKeyHex});
+  if (pending?.alreadyEnrolledCheck === true) {
+    // A previous enrollment may have committed before the response arrived.
+    // The ordinary read still requires the server to recognize this device.
+    const wrapper = await exchangePracticeWrapper(owner);
+    await checkHostedPracticeCode(owner, wrapper, code);
+    await rehearsalSession(owner);
+    return wrapper.vaultId;
+  }
+  const {challengeId, vaultId} = pending;
+  if (typeof challengeId !== 'string' || !uuid.test(challengeId) || typeof vaultId !== 'string' || !uuid.test(vaultId))
+    throw new Error('Invalid practice challenge.');
+  const message = JSON.stringify(['journal-cloud/lost-device/v1', audience, owner, challengeId, vaultId, publicKeyHex]);
+  const ownerHex = owner.replace(/-/g, ''), vaultHex = vaultId.replace(/-/g, '');
+  const verifierHex = await archive.practiceRecoveryVerifier(ownerHex, vaultHex, code);
+  const recoverySignatureHex = await archive.practiceRecoverySignature(ownerHex, vaultHex, code, message);
+  const device = await archive.practiceDeviceProof(owner, '', message);
+  if (device.publicKeyHex !== publicKeyHex) throw new Error('Device key changed. Retry recovery.');
+  const result = await exchange({action: 'enroll', challengeId, vaultId, verifierHex, recoverySignatureHex,
+    publicKeyHex, signatureHex: rawPracticeSignature(device.signatureDer)});
+  if (result?.enrolled !== true) throw new Error('Device enrollment could not be confirmed.');
+  const wrapper = await exchangePracticeWrapper(owner);
+  if (wrapper.vaultId !== vaultId) throw new Error('Unexpected recovered vault.');
+  await checkHostedPracticeCode(owner, wrapper, code);
+  await rehearsalSession(owner);
+  return vaultId;
+}
+
+// Keep only the encrypted envelope and retry nonce. A confirmed server write
+// can then be acknowledged after a process restart using the same saved code.
+const firstDeviceRecord = (owner: string) => 'journal.qa.first-device.v1.' + owner;
+async function readFirstDeviceRecord(owner: string) {
+  const stored = await AsyncStorage.getItem(firstDeviceRecord(owner));
+  if (stored === null) return null;
+  const record = JSON.parse(stored);
+  if (!validRecoveryWrapper(record?.wrapper) || typeof record.challengeId !== 'string' || !uuid.test(record.challengeId))
+    throw new Error('The saved first-device setup could not be read.');
+  return {wrapper: record.wrapper as RecoveryWrapper, challengeId: record.challengeId as string};
+}
+
+export async function startFirstDeviceSetup(vaultId: string) {
+  const {owner} = await rehearsalSession(undefined, firstDeviceQA);
+  const pending = await readFirstDeviceRecord(owner);
+  if (pending) return {owner, wrapper: pending.wrapper, code: ''};
+  return createAccountVault(vaultId, firstDeviceQA);
+}
+
+export async function finishFirstDeviceSetup(owner: string, wrapper: RecoveryWrapper, input: string) {
+  const {audience, url} = await practiceConnection(owner, firstDeviceQA);
+  const code = normalizeVaultCode(input);
+  await checkHostedPracticeCode(owner, wrapper, code);
+  const safeWrapper = {vaultId: wrapper.vaultId, wrapped: wrapper.wrapped, fingerprint: wrapper.fingerprint};
+  const pending = await readFirstDeviceRecord(owner);
+  if (pending && (pending.wrapper.vaultId !== wrapper.vaultId || pending.wrapper.wrapped !== wrapper.wrapped
+    || pending.wrapper.fingerprint !== wrapper.fingerprint)) throw new Error('Reopen the saved first-device setup.');
+
+  async function exchange(body: object) {
+    const {headers} = await practiceConnection(owner, firstDeviceQA);
+    return fetch(url + '/functions/v1/journal-cloud-first-device', {method: 'POST', headers, body: JSON.stringify(body)});
+  }
+  const {publicKeyHex} = await archive.practiceDeviceProof(owner, '', '');
+  const ownerHex = owner.replace(/-/g, ''), vaultHex = wrapper.vaultId.replace(/-/g, '');
+  const verifierHex = await archive.practiceRecoveryVerifier(ownerHex, vaultHex, code);
+  const material = JSON.stringify([publicKeyHex, wrapper.wrapped, wrapper.fingerprint, verifierHex]);
+  const encoded = fromByteArray(Uint8Array.from(material, c => c.charCodeAt(0)));
+  const {digest} = await archive.practiceDeviceProof(owner, encoded, '');
+  async function confirm(challengeId: string) {
+    const message = JSON.stringify(['journal-cloud/first-device/v1', audience, owner, challengeId, wrapper.vaultId, digest]);
+    const recoverySignatureHex = await archive.practiceRecoverySignature(ownerHex, vaultHex, code, message);
+    const device = await archive.practiceDeviceProof(owner, '', message);
+    if (device.publicKeyHex !== publicKeyHex) throw new Error('Device key changed during registration.');
+    return exchange({action: 'confirm', publicKeyHex, challengeId, wrapper: safeWrapper, verifierHex,
+      signatureHex: rawPracticeSignature(device.signatureDer), recoverySignatureHex});
+  }
+  let result = pending ? await confirm(pending.challengeId) : null;
+  if (!result || result.status === 403) {
+    const begin = await exchange({action: 'challenge', publicKeyHex});
+    if (!begin.ok) throw new Error('First-device setup requires an eligible account with an empty vault.');
+    const {challengeId} = await begin.json();
+    if (typeof challengeId !== 'string' || !uuid.test(challengeId)) throw new Error('Unexpected first-device challenge.');
+    await AsyncStorage.setItem(firstDeviceRecord(owner), JSON.stringify({wrapper: safeWrapper, challengeId}));
+    result = await confirm(challengeId);
+  }
+  if (!result.ok || (await result.json())?.vaultId !== wrapper.vaultId) throw new Error('First-device registration was not confirmed. Retry with your saved code.');
+  await rehearsalSession(owner, firstDeviceQA);
+  return wrapper.vaultId;
+}

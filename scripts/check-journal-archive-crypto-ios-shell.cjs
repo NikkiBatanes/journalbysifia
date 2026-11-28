@@ -195,8 +195,8 @@ function inspectIosProvider(sources) {
     /sourcePath/i,
     /destinationPath/i,
     /customerData/i,
-    // Permit only the fixture storage root and the picker’s temporary scratch directory.
-    /NSFileManager(?!\.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:(?:YES|NO) error:nil\]| defaultManager\] (?:removeItemAtURL:scratch error:nil\]|createDirectoryAtURL:scratch withIntermediateDirectories:NO\s+attributes:nil error:nil\]))/,
+    // Permit the application support root, protected photo vault, and picker scratch directory.
+    /NSFileManager(?!\.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:(?:YES|NO) error:nil\]|\.defaultManager createDirectoryAtURL:vault withIntermediateDirectories:YES\s+attributes:@\{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication\} error:nil\]| defaultManager\] (?:removeItemAtURL:scratch error:nil\]|createDirectoryAtURL:scratch withIntermediateDirectories:NO\s+attributes:nil error:nil\]))/,
     /putBoolean\("mobileProviderApproved",\s*true\)/,
     /@"mobileProviderApproved"\s*:\s*@YES/,
   ];
@@ -205,8 +205,16 @@ function inspectIosProvider(sources) {
       failures.push(`premature iOS crypto surface is forbidden: ${pattern}`);
     }
   }
-  for (const pattern of [/fopen\s*\(/, /std::filesystem/, /NSData\s*\*/]) {
-    if (pattern.test(moduleSource)) {
+  // The debug signing helper uses NSData for bounded ciphertext and signatures.
+  // File APIs stay forbidden there too. Release code and other bridges retain
+  // the original NSData pointer restriction.
+  const withoutDebugProof = moduleSource.replace(
+    /(- \(void\)practiceDeviceProof:[^\n]+\{\n#if DEBUG\n)([^#]*)(#else\n)/,
+    (_, signature, body, release) => signature + body.replace(/NSData\s*\*/g, '') + release,
+  );
+  for (const pattern of [/fopen\s*\(/, /std::filesystem/, /NSData\s*\*/,
+    /(?:dataWithContentsOf|initWithContentsOf|writeTo)(?:File|URL):/]) {
+    if (pattern.test(withoutDebugProof)) {
       failures.push(`native customer/file surface is forbidden: ${pattern}`);
     }
   }

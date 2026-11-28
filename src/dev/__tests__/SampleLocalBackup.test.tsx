@@ -5,15 +5,17 @@ import {fireEvent, render, screen, waitFor, within} from '@testing-library/react
 import {reopenPracticePhotoReflection} from '../readPracticePhotoReflection';
 import {JournalBackupEntryReview} from '../JournalBackupEntryReview';
 import SampleLocalBackup from '../SampleLocalBackup';
-import {inspectLocalSnapshotResult, prepareJournalPhotoManifest} from '../prepareJournalPhotoManifest';
+import {compareLocalSnapshotResult, inspectLocalSnapshotResult, planStagedLocalSnapshot, prepareJournalPhotoManifest} from '../prepareJournalPhotoManifest';
 import {createJournalBackup, JOURNAL_BACKUP_RESTORE_POLICY} from '../../services/journalBackupContract';
+import {reviewJournalBackupEntries} from '../../services/compareJournalBackupEntries';
 import {planInventorySample} from '../journalStagedBackup';
 import archive from '../../native/NativeJournalArchiveCrypto';
 import {beginSampleComparison, restoreSharedPhotoTransfer} from '../journalSharedPhotoTransferProbe';
 
+jest.mock('react-native-keychain', () => ({getGenericPassword: jest.fn()}));
 jest.mock('../readPracticePhotoReflection', () => ({reopenPracticePhotoReflection: jest.fn()}));
 jest.mock('uuid', () => ({v4: require('node:crypto').randomUUID}));
-jest.mock('../../native/NativeJournalArchiveCrypto', () => ({__esModule: true, default: {saveLocalSnapshot: jest.fn(), openLocalSnapshot: jest.fn(), verifyLocalSnapshot: jest.fn(), describeLocalPickerPhoto: jest.fn(), inspectLocalPickerPhoto: jest.fn(), saveInventorySample: jest.fn(), chooseSampleBackupFile: jest.fn(), finishSampleRestorePreview: jest.fn()}}));
+jest.mock('../../native/NativeJournalArchiveCrypto', () => ({__esModule: true, default: {restoreManagedPhotos: jest.fn(), accessManagedPhoto: jest.fn(), saveLocalSnapshot: jest.fn(), openLocalSnapshot: jest.fn(), verifyLocalSnapshot: jest.fn(), describeLocalPickerPhoto: jest.fn(), inspectLocalPickerPhoto: jest.fn(), saveInventorySample: jest.fn(), chooseSampleBackupFile: jest.fn(), finishSampleRestorePreview: jest.fn()}}));
 jest.mock('../journalSharedPhotoTransferProbe', () => ({restoreSharedPhotoTransfer: jest.fn(), beginSampleComparison: jest.fn()}));
 jest.mock('../journalStagedBackup', () => ({planInventorySample: jest.fn()}));
 jest.mock('../../theme/ThemeContext', () => ({useTheme: () => ({colors: {text: 'black'}})}));
@@ -27,6 +29,21 @@ const selectedPreview = JSON.stringify({previewId, entries: 2, photos: 2, photoB
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(archive.finishSampleRestorePreview).mockResolvedValue('fixture');
+});
+
+it('offers encrypted backup and restore without development tools in release', () => {
+  const development = jest.replaceProperty(globalThis as typeof globalThis & {__DEV__: boolean}, '__DEV__', false);
+  try {
+    render(<SampleLocalBackup />);
+    expect(screen.getByText('Save encrypted backup')).toBeOnTheScreen();
+    expect(screen.getByText('Restore from backup')).toBeOnTheScreen();
+    expect(screen.queryByText('Development backup tools')).toBeNull();
+    fireEvent.press(screen.getByText('Save encrypted backup'));
+    expect(screen.getByText(/restore missing local journal entries, reflections and prayers/i)).toBeOnTheScreen();
+    expect(screen.getByText(/other unsupported drafts.*stay in the file.*Audio recordings are excluded/)).toBeOnTheScreen();
+  } finally {
+    development.restore();
+  }
 });
 
 function openPracticeTools() {
@@ -329,6 +346,32 @@ it('verifies the encrypted snapshot privately and reports a failed readback', as
   expect(archive.chooseSampleBackupFile).not.toHaveBeenCalled();
 });
 
+it('exports the authenticated display copy of a managed photo without storing device references in the archive', async () => {
+  const leaf = 'd3704920-b888-4430-a981-385c4ea6d7b0.png';
+  const ref = 'journal-photo://' + leaf;
+  const file = 'file:///private/tmp/' + leaf;
+  const row = 'reflection_local:free:2026-09-17:r1';
+  jest.mocked(AsyncStorage.getAllKeys).mockResolvedValue([row]);
+  jest.mocked(AsyncStorage.multiGet).mockResolvedValue([[row, JSON.stringify({
+    id: 'r1', type: 'free', selected_date: '2026-09-17', content: 'Example',
+    created_at: '2026-09-17T12:00:00Z', updated_at: '2026-09-17T12:00:00Z',
+    metadata: {journalBlocks: [{id: 'photo1', kind: 'photo', uri: ref}]},
+  })]]);
+  require('react-native-keychain').getGenericPassword.mockResolvedValue({password: 'c'.repeat(64)});
+  jest.mocked(archive.accessManagedPhoto).mockResolvedValue(file);
+  const digest = 'b'.repeat(64);
+  jest.mocked(archive.describeLocalPickerPhoto).mockResolvedValue('42:' + digest);
+  jest.mocked(archive.verifyLocalSnapshot).mockResolvedValue(true);
+  openPracticeTools();
+  fireEvent.press(screen.getByText('Verify encrypted local snapshot'));
+  await screen.findByText(/Encrypted and read back .* records and 1 photo/);
+  expect(archive.accessManagedPhoto).toHaveBeenCalledWith(ref, 'c'.repeat(64), false);
+  const [manifest, sources] = jest.mocked(archive.verifyLocalSnapshot).mock.calls[0];
+  expect(sources).toBe(['42', digest, file].join('\t'));
+  expect(JSON.parse(manifest).assets[0].mediaType).toBe('image/png');
+  expect(manifest).not.toContain(leaf);
+});
+
 it('explains when a linked photo prevents a complete export', async () => {
   const row: [string, string] = ['reflection_local:free:2026-09-17:r1', JSON.stringify({
     id: 'r1', type: 'free', selected_date: '2026-09-17', created_at: '2026-09-17T12:00:00Z',
@@ -341,8 +384,40 @@ it('explains when a linked photo prevents a complete export', async () => {
   fireEvent.press(screen.getByText('Save encrypted backup'));
   fireEvent.press(screen.getByRole('checkbox'));
   fireEvent.press(screen.getByText('Choose save location'));
-  await screen.findByText(/An entry links to a web photo/);
+  await screen.findByText(/Reflection on 2026-09-17, photo 1\. This photo links to the web/);
+  expect(screen.queryByText(/example\.invalid/)).toBeNull();
   expect(archive.saveLocalSnapshot).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['-1', 'The photo file is missing'],
+  ['-2', 'This photo format or location is unsupported'],
+  ['-3', 'Journal could not verify this photo'],
+  ['-4', 'Adding this photo exceeds the backup size limit'],
+])('identifies the blocking photo for native status %s and allows a complete retry', async (status, reason) => {
+  const records: [string, string][] = [['reflection_local:free:2026-09-17:r1', JSON.stringify({
+    id: 'r1', type: 'free', selected_date: '2026-09-17', created_at: '2026-09-17T12:00:00Z',
+    updated_at: '2026-09-17T12:00:00Z', content: 'private journal text', metadata: {journalBlocks: [
+      {kind: 'photo', uri: 'file:///private/first.jpg'}, {kind: 'text', text: 'private journal text'},
+      {kind: 'photo', uri: 'file:///private/second.jpg'},
+    ]},
+  })]];
+  jest.mocked(AsyncStorage.getAllKeys).mockResolvedValue(records.map(([key]) => key));
+  jest.mocked(AsyncStorage.multiGet).mockResolvedValue(records);
+  const fingerprint = '42:' + 'b'.repeat(64);
+  jest.mocked(archive.describeLocalPickerPhoto).mockResolvedValueOnce(fingerprint)
+    .mockResolvedValueOnce(status).mockResolvedValue(fingerprint);
+  jest.mocked(archive.saveLocalSnapshot).mockResolvedValueOnce('saved');
+  render(<SampleLocalBackup />);
+  fireEvent.press(screen.getByText('Save encrypted backup'));
+  fireEvent.press(screen.getByRole('checkbox'));
+  fireEvent.press(screen.getByText('Choose save location'));
+  await screen.findByText(new RegExp('Reflection on 2026-09-17, photo 2\\. ' + reason));
+  expect(screen.queryByText(/private journal text|file:\/\/\/private/)).toBeNull();
+  expect(archive.saveLocalSnapshot).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByText('Choose save location'));
+  await screen.findByText(/Backup file saved/);
+  expect(archive.saveLocalSnapshot).toHaveBeenCalledTimes(1);
 });
 
 it('saves only after code confirmation and verifies the selected document without device records', async () => {
@@ -383,7 +458,7 @@ it('saves only after code confirmation and verifies the selected document withou
     '\n' + invalidManifest)).toThrow('Unrecognized archive photo reference');
   jest.mocked(AsyncStorage.getAllKeys).mockClear().mockRejectedValue(new Error('Fresh device'));
   jest.mocked(archive.openLocalSnapshot).mockResolvedValueOnce('').mockResolvedValueOnce(reply(evidence));
-  fireEvent.press(screen.getByText('Check saved backup'));
+  fireEvent.press(screen.getByText('Restore from backup'));
   fireEvent.changeText(screen.getByLabelText('Backup recovery code'), code);
   fireEvent.press(screen.getByText('Choose backup file'));
   await waitFor(() => expect(archive.openLocalSnapshot).toHaveBeenCalledWith(code));
@@ -426,10 +501,104 @@ it('saves only after code confirmation and verifies the selected document withou
   expect(screen.queryByText(/Private 🙏/)).toBeNull();
 });
 
+it('restores missing Session Notes with verified device photos and keeps the note intact on failure or retry', async () => {
+  const day = '2026-11-25';
+  const first = 'a'.repeat(64), second = 'b'.repeat(64);
+  const sourceUris = ['file:///backup/first.png', 'file:///backup/second.png'];
+  const localUris = ['journal-photo://first.png', 'journal-photo://second.png'];
+  const blocks = [
+    {id: 'photo2', kind: 'photo', uri: sourceUris[1], text: 'Replacement'},
+    {id: 'text', kind: 'text', text: 'Between photos'},
+    {id: 'photo1', kind: 'photo', uri: sourceUris[0], text: 'Original'},
+  ];
+  const entry = {id: 'missing', type: 'sermon' as const, sync_status: 'pending' as const, server_id: null, version: 3, selected_date: day, created_at: day + 'T12:00:00Z',
+    updated_at: day + 'T12:00:00Z', content: JSON.stringify({title: 'Session', blocks})};
+  const key = 'reflection_local:sermon:' + day + ':';
+  const index = 'reflection_local_index:sermon:' + day;
+  jest.mocked(AsyncStorage.getAllKeys).mockResolvedValue([]);
+  const backup = await createJournalBackup(entry.created_at);
+  backup.inventory.reflectionRecords.push(entry);
+  backup.inventory.recordLocations.reflectionRecords.push({id: entry.id, key: key + entry.id});
+  const manifest = await prepareJournalPhotoManifest(backup, async uri => '64:' + (uri === sourceUris[0] ? first : second));
+  const json = JSON.stringify(manifest);
+  const document = JSON.stringify({manifestByteLength: Buffer.byteLength(json), containerByteLength: 50000,
+    photos: manifest.assets.map(asset => [asset.byteLength, asset.sha256])}) + '\n' + json;
+  const localEntry = {...entry, id: 'existing', content: JSON.stringify({blocks:
+    localUris.map(uri => ({kind: 'photo', uri}))})};
+  const rows = new Map([[key + 'existing', JSON.stringify(localEntry)], [index, '["existing"]']]);
+  jest.mocked(AsyncStorage.getAllKeys).mockImplementation(async () => Array.from(rows.keys()));
+  jest.mocked(AsyncStorage.multiGet).mockImplementation(async keys => keys.map((k): [string, string | null] => [k, rows.get(k) ?? null]));
+  jest.mocked(AsyncStorage.removeItem).mockImplementation(async k => {rows.delete(k);});
+  let interrupt = false;
+  jest.mocked(AsyncStorage.multiSet).mockImplementation(async pairs => {
+    for (const [k, v] of pairs) {
+      rows.set(k, v);
+      if (interrupt && k === key + entry.id) {interrupt = false; throw new Error('Interrupted note write');}
+    }
+  });
+  require('react-native-keychain').getGenericPassword.mockResolvedValue({password: 'f'.repeat(64)});
+  jest.mocked(archive.accessManagedPhoto).mockImplementation(async uri => uri.replace('journal-photo://', 'file:///local/'));
+  const describe = jest.fn(async (uri: string) => '64:' + (uri.endsWith('/first.png') ? first : second));
+  const compare = () => compareLocalSnapshotResult(document, describe);
+
+  for (const markers of [{linked_account_id: 'different-account'}, {server_id: 'remote'}, {user_id: 'owner'}, {sync_status: 'synced'}]) {
+    rows.set(key + 'existing', JSON.stringify({...localEntry, ...markers}));
+    expect(await compare()).toMatchObject({held: 1, count: 0});
+  }
+  rows.set(key + 'existing', JSON.stringify(localEntry));
+  for (const markers of [{server_id: 'remote'}, {linked_account_id: 'owner'}, {sync_status: 'error'}, {version: 1}]) {
+    const restricted = JSON.parse(json);
+    Object.assign(restricted.backup.inventory.reflectionRecords[0], markers);
+    const manifestText = JSON.stringify(restricted);
+    const evidence = JSON.parse(document.slice(0, document.indexOf('\n')));
+    const result = await compareLocalSnapshotResult(JSON.stringify({...evidence, manifestByteLength: Buffer.byteLength(manifestText)}) +
+      '\n' + manifestText, describe);
+    expect(result).toMatchObject({held: 1, count: 0});
+  }
+  describe.mockResolvedValueOnce('64:' + 'c'.repeat(64));
+  expect(await compare()).toMatchObject({held: 1, count: 0});
+  const reviewed = await compare();
+  expect(reviewed).toMatchObject({held: 0, count: 1});
+  describe.mockResolvedValueOnce('64:' + 'c'.repeat(64));
+  await expect(reviewed.confirm()).rejects.toThrow();
+  expect(AsyncStorage.multiSet).not.toHaveBeenCalled();
+  const initial = new Map(rows);
+  interrupt = true;
+  await expect((await compare()).confirm()).rejects.toThrow();
+  expect(rows).toEqual(initial);
+  await (await compare()).confirm();
+  const saved = JSON.parse(rows.get(key + entry.id)!);
+  expect(saved.sync_status).toBe('local');
+  expect(JSON.parse(saved.content)).toEqual({title: 'Session', blocks: [
+    {...blocks[0], uri: localUris[1]}, blocks[1], {...blocks[2], uri: localUris[0]},
+  ]});
+  expect(JSON.parse(rows.get(index)!)).toEqual(['existing', 'missing']);
+  expect(await compare()).toMatchObject({count: 0, groups: {matching: [{id: 'missing'}]}});
+  expect(rows.get(key + 'existing')).toBe(initial.get(key + 'existing'));
+
+  // A fresh destination has no matching photo. Comparison must be read-only.
+  rows.clear();
+  const portable = document.replace('{"manifestByteLength"', '{"mediaRestoreToken":"' + previewId + '","manifestByteLength"');
+  const fresh = () => compareLocalSnapshotResult(portable, describe);
+  expect(await fresh()).toMatchObject({count: 1, held: 0});
+  expect(archive.restoreManagedPhotos).not.toHaveBeenCalled();
+  jest.mocked(archive.restoreManagedPhotos).mockRejectedValueOnce(new Error('Interrupted import')).mockResolvedValue(true);
+  await expect((await fresh()).confirm()).rejects.toThrow('Interrupted import');
+  expect(rows.size).toBe(0);
+  await (await fresh()).confirm();
+  const refs = manifest.assets.map(asset => 'journal-photo://' + asset.assetId + '.png');
+  expect(archive.restoreManagedPhotos).toHaveBeenCalledWith(previewId, 'f'.repeat(64),
+    manifest.assets.map(asset => [asset.byteLength, asset.sha256, asset.assetId + '.png'].join('\t')).join('\n'));
+  expect(JSON.parse(JSON.parse(rows.get(key + entry.id)!).content).blocks).toEqual([
+    {...blocks[0], uri: refs[0]}, blocks[1], {...blocks[2], uri: refs[1]},
+  ]);
+  expect(JSON.parse(rows.get(index)!)).toEqual(['missing']);
+});
+
 it('keeps verification available after the file cannot be opened with the supplied code', async () => {
   jest.mocked(archive.openLocalSnapshot).mockRejectedValueOnce(new Error('Authentication failed'));
   render(<SampleLocalBackup />);
-  fireEvent.press(screen.getByRole('button', {name: 'Check saved backup'}));
+  fireEvent.press(screen.getByRole('button', {name: 'Restore from backup'}));
   const input = screen.getByLabelText('Backup recovery code');
   fireEvent.changeText(input, 'abcd');
   expect(screen.getByRole('button', {name: 'Choose backup file'})).toBeDisabled();
@@ -448,13 +617,22 @@ it('distinguishes an empty backup from settings and older records held out of re
   const backup = await createJournalBackup('2026-11-19T00:00:00Z');
   const preview = async () => {
     const manifest = JSON.stringify(await prepareJournalPhotoManifest(backup, jest.fn()));
-    return inspectLocalSnapshotResult(JSON.stringify({photos: [], manifestByteLength: Buffer.byteLength(manifest),
-      containerByteLength: Buffer.byteLength(manifest) + 1000}) + '\n' + manifest);
+    return JSON.stringify({photos: [], manifestByteLength: Buffer.byteLength(manifest),
+      containerByteLength: Buffer.byteLength(manifest) + 1000}) + '\n' + manifest;
   };
-  expect(await preview()).toMatchObject({records: 0, sections: [], legacyCount: 0, photos: 0});
+  expect(inspectLocalSnapshotResult(await preview())).toMatchObject({records: 0, entrySections: [], fileOnlySections: [], photos: 0});
   backup.inventory.preferences.push({key: 'prefs:hapticsEnabled', value: true});
   backup.inventory.legacyAuthoredContent.reflectionLogs.push({key: 'reflection_log_old', value: {}});
-  expect(await preview()).toMatchObject({records: 2, sections: [['Settings', 1]], legacyCount: 1});
+  jest.mocked(archive.openLocalSnapshot).mockResolvedValueOnce(await preview());
+  render(<SampleLocalBackup />);
+  fireEvent.press(screen.getByText('Restore from backup'));
+  fireEvent.changeText(screen.getByLabelText('Backup recovery code'), '1'.repeat(32));
+  fireEvent.press(screen.getByText('Choose backup file'));
+  await screen.findByRole('header', {name: 'Saved in the file only'});
+  expect(screen.getByText('Settings · 1')).toBeOnTheScreen();
+  expect(screen.getByText('Older records · 1')).toBeOnTheScreen();
+  expect(screen.queryByText('Compare with this device')).toBeNull();
+  expect(screen.getByText('Close preview')).toBeOnTheScreen();
 });
 
 it('pages through a large backup and returns to the first page when reopening a group', () => {
@@ -514,7 +692,7 @@ it('adds only confirmed missing local entries, keeps edits, and rejects a stale 
   });
   jest.mocked(AsyncStorage.removeItem).mockImplementation(async k => {rows.delete(k);});
   render(<SampleLocalBackup />);
-  fireEvent.press(screen.getByText('Check saved backup'));
+  fireEvent.press(screen.getByText('Restore from backup'));
   fireEvent.changeText(screen.getByLabelText('Backup recovery code'), '1'.repeat(32));
   fireEvent.press(screen.getByText('Choose backup file'));
   const compare = await screen.findByText('Compare with this device');
@@ -546,7 +724,7 @@ it('adds only confirmed missing local entries, keeps edits, and rejects a stale 
   expect(rows.get(journalKey('edit'))).toBe(initial.get(journalKey('edit')));
   expect(rows.get('prefs:hapticsEnabled')).toBe('false');
   expect(rows.size).toBe(initial.size + 3);
-  fireEvent.press(screen.getByText('Check saved backup'));
+  fireEvent.press(screen.getByText('Restore from backup'));
   fireEvent.changeText(screen.getByLabelText('Backup recovery code'), '1'.repeat(32));
   fireEvent.press(screen.getByText('Choose backup file'));
   fireEvent.press(await screen.findByText('Compare with this device'));
@@ -575,12 +753,775 @@ it('opens both restored images with the journal photo viewer and clears them whe
   fireEvent(second, 'error', {nativeEvent: {error: 'decode failed'}});
   expect(screen.getByText('Restored photo 1 loaded')).toBeOnTheScreen();
   expect(screen.getByText('Restored photo 2 could not be displayed')).toBeOnTheScreen();
+  expect(screen.getByText('Photo unavailable')).toBeOnTheScreen();
+  fireEvent.press(screen.getByRole('button', {name: 'Retry photo'}));
   fireEvent.press(screen.getByRole('button', {name: 'Expand restored photo 2'}));
   expect(screen.getByRole('button', {name: 'Collapse restored photo 2'})).toBeOnTheScreen();
   expect(screen.queryByText('Restored photo 2 loaded')).toBeNull();
-  fireEvent(second, 'load', {nativeEvent: {source: {width: 32, height: 32}}});
+  const retried = within(screen.getByRole('button', {name: 'Collapse restored photo 2'})).UNSAFE_getByType(Image);
+  fireEvent(retried, 'load', {nativeEvent: {source: {width: 32, height: 32}}});
   expect(screen.getByText('Restored photo 2 loaded')).toBeOnTheScreen();
   fireEvent.press(screen.getByText('Development backup tools'));
   expect(screen.queryByText('Restored photo 1 loaded')).toBeNull();
   expect(screen.queryByText('Recovered reflection')).toBeNull();
+});
+
+it('transports Session Note content blocks and holds older archives with device-only photo references', async () => {
+  const day = '2026-11-25';
+  const key = 'reflection_local:sermon:' + day + ':session';
+  const blocks = [{kind: 'text', id: 'first', text: 'Before'}, {kind: 'photo', id: 'replacement', text: 'Caption', uri: 'file:///replacement.png'},
+    {kind: 'text', id: 'last', text: 'After'}];
+  const content = {format: 'sermon_notes_v1', blocks};
+  const value = JSON.stringify({id: 'session', type: 'sermon', content: JSON.stringify(content),
+    created_at: day + 'T12:00:00Z', updated_at: day + 'T12:00:00Z', selected_date: day});
+  jest.mocked(AsyncStorage.getAllKeys).mockResolvedValue([key]);
+  jest.mocked(AsyncStorage.multiGet).mockResolvedValue([[key, value]]);
+  const backup = await createJournalBackup();
+  const digest = 'c'.repeat(64);
+  const describe = jest.fn().mockResolvedValue('42:' + digest);
+  const manifest = await prepareJournalPhotoManifest(backup, describe);
+  expect(manifest.assets).toHaveLength(1);
+  expect(manifest.assets[0]).toMatchObject({ownerRecordId: 'session', byteLength: 42, sha256: digest});
+  expect(JSON.stringify(manifest)).not.toContain('file:///');
+  const second = await prepareJournalPhotoManifest(backup, describe);
+  expect(reviewJournalBackupEntries(manifest, second).matching[0]?.backup?.photos).toBe(1);
+  const document = (candidate: typeof manifest) => {
+    const json = JSON.stringify(candidate);
+    return JSON.stringify({photos: candidate.assets.map(asset => [asset.byteLength, asset.sha256]),
+      manifestByteLength: Buffer.byteLength(json), containerByteLength: 50000}) + '\n' + json;
+  };
+  const file = 'photo-' + 'f'.repeat(32);
+  const staged = planStagedLocalSnapshot(document(manifest), [{file, byteLength: 42, sha256: digest}]);
+  const record = staged.operations.find(op => op.key === key)!;
+  expect(JSON.parse(JSON.parse(record.value).content)).toEqual({...content, blocks: [blocks[0],
+    {...blocks[1], uri: 'objects/' + file}, blocks[2]]});
+  const legacy = {...manifest, backup, assets: [], totals: {...manifest.totals, assets: 0, assetBytes: 0}};
+  expect(() => inspectLocalSnapshotResult(document(legacy))).toThrow('Unrecognized archive photo reference');
+});
+
+function useRestoreTestStorage() {
+  const rows = new Map<string, string>();
+  jest.mocked(AsyncStorage.getAllKeys).mockImplementation(async () => Array.from(rows.keys()));
+  jest.mocked(AsyncStorage.getItem).mockImplementation(async key => rows.get(key) ?? null);
+  jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {rows.set(key, value);});
+  jest.mocked(AsyncStorage.removeItem).mockImplementation(async key => {rows.delete(key);});
+  jest.mocked(AsyncStorage.multiGet).mockImplementation(async keys => keys.map((key): [string, string | null] => [key, rows.get(key) ?? null]));
+  let interruptAt = '';
+  jest.mocked(AsyncStorage.multiSet).mockImplementation(async pairs => {
+    for (const [key, value] of pairs) {
+      rows.set(key, value);
+      if (key === interruptAt) {interruptAt = ''; throw new Error('Interrupted');}
+    }
+  });
+  return {rows, interruptWriteAt: (key: string) => {interruptAt = key;}};
+}
+
+it('restores a Bible study and reopens its linked writing through the regular Bible Study reader', async () => {
+  const {createBibleStudySession, createEmptyBibleStudyContent, saveBibleStudyContent, saveBibleStudyPrayer,
+    getBibleStudySession, getActiveBibleStudySession, loadBibleStudyContent, completeBibleStudySession} = require('../../storage/bibleStudyStorage') as typeof import('../../storage/bibleStudyStorage');
+  const {getLocalPrayer} = require('../../storage/prayerStorage') as typeof import('../../storage/prayerStorage');
+  const {rows, interruptWriteAt} = useRestoreTestStorage();
+  const day = '2026-11-25';
+  const study = await createBibleStudySession({reference: 'John 1'}, day);
+  const content = createEmptyBibleStudyContent();
+  content.observation.text = 'The light shines';
+  await saveBibleStudyContent(study, content);
+  const saved = await saveBibleStudyPrayer(study, 'Thank you for today', true);
+  const original = await createJournalBackup(day + 'T12:00:00Z');
+  const describe = jest.fn();
+  const makeDocument = async (backup = original) => {
+    const manifest = JSON.stringify(await prepareJournalPhotoManifest(backup, describe));
+    return JSON.stringify({photos: [], manifestByteLength: Buffer.byteLength(manifest),
+      containerByteLength: Buffer.byteLength(manifest) + 1000}) + '\n' + manifest;
+  };
+  const document = await makeDocument();
+  expect(inspectLocalSnapshotResult(document).entrySections).toContainEqual(['Bible studies', 1]);
+  const compare = () => compareLocalSnapshotResult(document, describe);
+  const sessionKey = 'bible_study_session:' + study.id;
+  const prayerKey = original.inventory.recordLocations.prayerRecords[0].key;
+  const prayer = JSON.parse(rows.get(prayerKey)!);
+  rows.clear();
+
+  const first = await compare();
+  expect(first).toMatchObject({count: 3, held: 0});
+  interruptWriteAt(sessionKey);
+  await expect(first.confirm()).rejects.toThrow();
+  expect(rows.size).toBe(0);
+  await (await compare()).confirm();
+  const restored = await getBibleStudySession(study.id);
+  expect(restored).toEqual(saved);
+  expect(await loadBibleStudyContent(restored!)).toEqual(content);
+  expect((await getActiveBibleStudySession(day))?.id).toBe(study.id);
+  expect((await getLocalPrayer(restored!.prayer_ref!.local_id, day))?.content).toBe(prayer.content);
+  expect((await compare()).groups.matching).toHaveLength(3);
+
+  rows.set(sessionKey, JSON.stringify({...saved, current_stage: 'read'}));
+  expect((await compare()).groups.review).toEqual([expect.objectContaining({id: study.id})]);
+  rows.delete(sessionKey);
+  const ready = await compare();
+  expect(ready.count).toBe(1);
+  for (const change of [{content: 'Newer prayer'}, {deleted: true}]) {
+    const modified = JSON.stringify({...prayer, ...change});
+    rows.set(prayerKey, modified);
+    expect(await compare()).toMatchObject({count: 0, held: 1});
+    expect(rows.get(prayerKey)).toBe(modified);
+  }
+  await expect(ready.confirm()).rejects.toThrow(/changed/);
+  expect(rows.has(sessionKey)).toBe(false);
+  rows.clear();
+  original.inventory.prayerRecords[0].linked_account_id = 'linked';
+  expect(await compareLocalSnapshotResult(await makeDocument(), describe)).toMatchObject({count: 1, held: 2});
+  original.inventory.prayerRecords.length = 0;
+  original.inventory.recordLocations.prayerRecords.length = 0;
+  expect(await compareLocalSnapshotResult(await makeDocument(), describe)).toMatchObject({count: 1, held: 1});
+  delete original.inventory.bibleStudySessions[0].prayer_ref;
+  const withoutPrayer = await compareLocalSnapshotResult(await makeDocument(), describe);
+  expect(withoutPrayer).toMatchObject({count: 2, held: 0});
+  rows.set('bible_study_latest_session', 'another-study');
+  const withCurrentChoice = await compareLocalSnapshotResult(await makeDocument(), describe);
+  await withCurrentChoice.confirm();
+  expect(rows.get('bible_study_latest_session')).toBe('another-study');
+  const unfinished = await getBibleStudySession(study.id);
+  expect(unfinished?.prayer_ref).toBeUndefined();
+
+  await completeBibleStudySession(unfinished!, content);
+  const completedBackup = await createJournalBackup(day + 'T13:00:00Z');
+  const completed = await makeDocument(completedBackup);
+  rows.clear();
+  await (await compareLocalSnapshotResult(completed, describe)).confirm();
+  const {getSavedBibleStudyReflections} = require('../../storage/bibleStudyMomentsStorage') as typeof import('../../storage/bibleStudyMomentsStorage');
+  expect(await getSavedBibleStudyReflections()).toEqual([expect.objectContaining({id: study.reflection_ref!.local_id})]);
+  expect(await getActiveBibleStudySession(day)).toBeNull();
+});
+
+it('restores completed and unfinished routines with their writing and preserves competing device progress', async () => {
+  const {saveRoutineState, getRoutineState, getAllRoutineStates} = require('../../storage/routineStateStorage') as typeof import('../../storage/routineStateStorage');
+  const {createLocalJournalEntry, getLocalJournalEntry} = require('../../storage/journalStorage') as typeof import('../../storage/journalStorage');
+  const {createLocalPrayer, getLocalPrayer} = require('../../storage/prayerStorage') as typeof import('../../storage/prayerStorage');
+  const {createLocalReflection, getLocalReflection} = require('../../storage/reflectionStorage') as typeof import('../../storage/reflectionStorage');
+  const {rows, interruptWriteAt} = useRestoreTestStorage();
+  const day = '2026-11-26';
+  const todos = await Promise.all(['Walk', 'Read'].map(content => createLocalJournalEntry({
+    content_type: 'todo', selected_date: day, content,
+  })));
+  const links = todos.map(entry => ({domain: 'journal' as const, content_type: 'todo', local_id: entry.id}));
+  const morning = await saveRoutineState('morning', day, {
+    completed: true, completed_steps: ['todos'], content_refs: {todos: links},
+  });
+  const prayer = await createLocalPrayer({selected_date: day, prayer_type: 'journal', content: 'Evening thanks'});
+  const reflection = await createLocalReflection({selected_date: day, type: 'scripture', content: 'Evening wisdom'});
+  const evening = await saveRoutineState('evening', day, {completed_steps: ['wisdom'], content_refs: {
+    wisdom: {domain: 'reflection', content_type: 'scripture', local_id: reflection.id},
+    prayer: {domain: 'prayer', local_id: prayer.id},
+  }});
+  const backup = await createJournalBackup(day + 'T12:00:00Z');
+  const describe = jest.fn();
+  async function compareBackup() {
+    const manifest = JSON.stringify(await prepareJournalPhotoManifest(backup, describe));
+    const size = Buffer.byteLength(manifest);
+    const document = JSON.stringify({photos: [], manifestByteLength: size, containerByteLength: size + 1000}) + '\n' + manifest;
+    expect(inspectLocalSnapshotResult(document).entrySections).toContainEqual(['Routine progress', 2]);
+    return compareLocalSnapshotResult(document, describe);
+  }
+  const morningKey = 'routine_state:morning:' + day;
+  rows.clear();
+  const first = await compareBackup();
+  expect(first).toMatchObject({count: 6, held: 0});
+  expect(rows.size).toBe(0);
+  interruptWriteAt(morningKey);
+  await expect(first.confirm()).rejects.toThrow();
+  expect(rows.size).toBe(0);
+  await (await compareBackup()).confirm();
+  expect(await getRoutineState('morning', day)).toEqual(morning);
+  expect(await getRoutineState('evening', day)).toEqual(evening);
+  expect(await getAllRoutineStates()).toHaveLength(2);
+  for (const todo of todos) {
+    expect((await getLocalJournalEntry(todo.id, 'todo', day))?.content).toBe(todo.content);
+  }
+  expect((await getLocalReflection(reflection.id, 'scripture', day))?.content).toBe(reflection.content);
+  expect((await getLocalPrayer(prayer.id, day))?.content).toBe(prayer.content);
+  const repeat = await compareBackup();
+  expect(repeat.count).toBe(0);
+  expect(repeat.groups.matching).toHaveLength(6);
+  const savedMorning = backup.inventory.routineStates.find(state => state.id === morning.id)!;
+  rows.delete(morningKey);
+  const ready = await compareBackup();
+  expect(ready.count).toBe(1);
+  const competing = await saveRoutineState('morning', day, {completed_steps: ['carry']});
+  await expect(ready.confirm()).rejects.toThrow(/changed/);
+  expect((await compareBackup()).groups.review.map(item => item.id)).toEqual([morning.id]);
+  expect(await getRoutineState('morning', day)).toEqual(competing);
+  rows.delete(morningKey);
+  for (const ref of [
+    {...links[0], local_id: 'missing'}, {...links[0], domain: 'prayer' as const}, {...links[0], content_type: 'gratitude'},
+  ]) {
+    savedMorning.content_refs = {todos: [links[1], ref]};
+    expect(await compareBackup()).toMatchObject({count: 0, held: 1});
+  }
+  savedMorning.content_refs = {};
+  expect((await compareBackup()).count).toBe(1);
+  const priorDay = '2026-11-25';
+  const otherKey = 'routine_state:morning:' + priorDay;
+  rows.set(otherKey, JSON.stringify({...morning, selected_date: priorDay}));
+  const moved = await compareBackup();
+  expect(moved.count).toBe(0);
+  expect(moved.groups.review[0]?.id).toBe(morning.id);
+  rows.delete(otherKey);
+  savedMorning.content_refs = {todo: links[0]};
+  const key = backup.inventory.recordLocations.journalRecords.find(loc => loc.id === links[0].local_id)!.key;
+  const original = JSON.parse(rows.get(key)!);
+  for (const change of [{content: 'Changed locally'}, {deleted: true}]) {
+    rows.set(key, JSON.stringify({...original, ...change}));
+    expect(await compareBackup()).toMatchObject({count: 0, held: 1});
+  }
+  rows.delete(key);
+  backup.inventory.journalRecords.find(entry => entry.id === links[0].local_id)!.linked_account_id = 'linked';
+  expect(await compareBackup()).toMatchObject({count: 0, held: 2});
+});
+
+async function savedBackupDocument() {
+  const backup = await createJournalBackup('2026-11-26T12:00:00Z');
+  const manifest = JSON.stringify(await prepareJournalPhotoManifest(backup, jest.fn()));
+  const size = Buffer.byteLength(manifest);
+  return JSON.stringify({photos: [], manifestByteLength: size, containerByteLength: size + 1000}) + '\n' + manifest;
+}
+
+it('restores all five Review types, their indexes and linked writing after an interrupted confirmation', async () => {
+  const {getOrCreateLocalReviewForPeriod, completeLocalReview, getLocalReviewForPeriod, getLocalReviewsByType} =
+    require('../../storage/reviewStorage') as typeof import('../../storage/reviewStorage');
+  const {createLocalPrayer} = require('../../storage/prayerStorage') as typeof import('../../storage/prayerStorage');
+  const {createLocalReflection} = require('../../storage/reflectionStorage') as typeof import('../../storage/reflectionStorage');
+  const {rows, interruptWriteAt} = useRestoreTestStorage();
+  const day = '2026-11-26';
+  const prayer = await createLocalPrayer({selected_date: day, prayer_type: 'journal', content: 'A quiet morning'});
+  const reflection = await createLocalReflection({selected_date: day, type: 'scripture', content: 'Words I remembered'});
+  const event = 'prayer-review:answer_recorded:' + prayer.id + ':answer-1:' + day;
+  const stored = [];
+  for (const type of ['weekly', 'monthly', 'quarterly', 'year_end', 'begin_year'] as const) {
+    const review = await getOrCreateLocalReviewForPeriod({type, periodStart: '2026-11-01', periodEnd: day,
+      lastStageKey: 'remembered', answers: {remember: 'My words'}, memorableItems: [
+        {kind: 'scripture', selectedDate: day, id: reflection.id},
+        {kind: 'prayer', selectedDate: day, id: event},
+      ]});
+    stored.push(type === 'weekly' ? await completeLocalReview(review, review.answers, review.memorableItems, [
+      {id: event, eventType: 'answer_recorded', prayerId: prayer.id, eventDate: day, title: 'Answer', subtitle: '', text: 'Saved details'},
+    ]) : review);
+  }
+  const document = await savedBackupDocument();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  expect(inspectLocalSnapshotResult(document).entrySections).toContainEqual(['Reviews', 5]);
+  rows.clear();
+  const prior = await getOrCreateLocalReviewForPeriod({type: 'weekly', periodStart: '2026-10-01', periodEnd: '2026-10-07'});
+  const before = new Map(rows);
+  const first = await compare();
+  expect(first).toMatchObject({count: 7, held: 0});
+  interruptWriteAt('review_local_index:weekly');
+  await expect(first.confirm()).rejects.toThrow();
+  expect(rows).toEqual(before);
+  await (await compare()).confirm();
+  for (const review of stored) {
+    expect(await getLocalReviewForPeriod(review.type, review.periodStart, review.periodEnd)).toEqual(review);
+  }
+  expect(await getLocalReviewsByType('weekly')).toHaveLength(2);
+  expect(JSON.parse(rows.get('review_local_index:weekly')!)).toEqual([prior.id, stored[0].id]);
+  const repeat = await compare();
+  expect(repeat.count).toBe(0);
+  expect(repeat.groups.matching).toHaveLength(7);
+});
+
+it('protects edits and competing Reviews, and skips a Review when its linked entry cannot be recovered', async () => {
+  const {getOrCreateLocalReviewForPeriod, updateLocalReview, deleteLocalReview, getLocalReviewForPeriod, createLocalReview} =
+    require('../../storage/reviewStorage') as typeof import('../../storage/reviewStorage');
+  const {createLocalReflection} = require('../../storage/reflectionStorage') as typeof import('../../storage/reflectionStorage');
+  const {rows} = useRestoreTestStorage();
+  const day = '2026-11-26';
+  const reflection = await createLocalReflection({selected_date: day, type: 'scripture', content: 'Remember this'});
+  const period = {type: 'weekly' as const, periodStart: '2026-11-23', periodEnd: '2026-11-29'};
+  const original = await getOrCreateLocalReviewForPeriod({...period, answers: {sunday: 'Archived words'},
+    memorableItems: [{kind: 'scripture', id: reflection.id, selectedDate: day}]});
+  const document = await savedBackupDocument();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  rows.delete('review_local_index:weekly');
+  expect((await compare()).groups.review.map(item => item.id)).toEqual([original.id]);
+  rows.set('review_local_index:weekly', JSON.stringify([original.id]));
+  const edited = await updateLocalReview({...original, answers: {sunday: 'New words'}});
+  expect((await compare()).groups.review.map(item => item.id)).toEqual([original.id]);
+  expect(await getLocalReviewForPeriod(period.type, period.periodStart, period.periodEnd)).toEqual(edited);
+  await deleteLocalReview('weekly', original.id);
+  const preview = await compare();
+  expect(preview.count).toBe(1);
+  const competing = await getOrCreateLocalReviewForPeriod(period);
+  await expect(preview.confirm()).rejects.toThrow(/changed/);
+  const conflict = await compare();
+  expect(conflict.count).toBe(0);
+  expect(conflict.groups.review.map(item => item.id)).toEqual([original.id]);
+  expect(await getLocalReviewForPeriod(period.type, period.periodStart, period.periodEnd)).toEqual(competing);
+  const duplicate = await createLocalReview({...period, answers: {}, memorableItems: []});
+  const duplicatesDocument = await savedBackupDocument();
+  rows.clear();
+  const duplicates = await compareLocalSnapshotResult(duplicatesDocument, jest.fn());
+  expect(duplicates).toMatchObject({count: 1, held: 2});
+  await duplicates.confirm();
+  expect(rows.has('review_local:weekly:' + duplicate.id)).toBe(false);
+  const key = Array.from(rows.keys()).find(k => k.startsWith('reflection_local:'))!;
+  for (const change of [{content: 'Different writing'}, {deleted: true}, {linked_account_id: 'another-account'}]) {
+    rows.set(key, JSON.stringify({...reflection, ...change}));
+    expect(await compare()).toMatchObject({count: 0, held: 1});
+  }
+  rows.clear();
+  await createLocalReview({...period, answers: {}, memorableItems: [{kind: 'scripture', id: 'absent', selectedDate: day}]});
+  const missingDocument = await savedBackupDocument();
+  rows.clear();
+  expect(await compareLocalSnapshotResult(missingDocument, jest.fn())).toMatchObject({count: 0, held: 1});
+});
+
+it('restores four standalone prayer draft formats and preserves their saved editor data', async () => {
+  const {savePrayerDraft, getPrayerDraft, getPrayerDraftKey, getLatestPrayerDraft} = require('../../storage/prayerDraftStorage') as typeof import('../../storage/prayerDraftStorage');
+  const {rows, interruptWriteAt} = useRestoreTestStorage();
+  const day = '2026-11-26';
+  const drafts = [];
+  const examples = [
+    ['acts', {currentStep: 2, prayerTexts: {confession: 'I am sorry', thanksgiving: 'Thank you'}}],
+    ['open', {currentStep: 2, openPrayerText: 'A quiet prayer', openPrayerTrackAnswered: false}],
+    ['prayer-request', {currentStep: 2, personName: 'Jo', prayerNeed: 'Rest', trackAnswered: true}],
+    ['pray-for-someone', {currentStep: 3, personName: 'May', prayerText: 'Give her peace', trackAnswered: false}],
+  ] as const;
+  for (const [type, data] of examples) {
+    drafts.push(await savePrayerDraft({key: getPrayerDraftKey(type, day), type, selectedDate: day, data}));
+  }
+  const document = await savedBackupDocument();
+  expect(inspectLocalSnapshotResult(document).entrySections).toContainEqual(['Prayer drafts', 4]);
+  rows.clear();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  const first = await compare();
+  expect(first).toMatchObject({count: 4, held: 0});
+  interruptWriteAt(drafts[1].key);
+  await expect(first.confirm()).rejects.toThrow();
+  expect(rows.size).toBe(0);
+  await (await compare()).confirm();
+  for (const draft of drafts) {expect(await getPrayerDraft(draft.key)).toEqual(draft);}
+  expect(drafts).toContainEqual(await getLatestPrayerDraft());
+  const repeat = await compare();
+  expect(repeat.count).toBe(0);
+  expect(repeat.groups.matching).toHaveLength(4);
+});
+
+it('copies four kinds of activity writing into standalone editors only after the user opts in and confirms', async () => {
+  const {savePrayerDraft, getPrayerDraft, getPrayerDraftKey} = require('../../storage/prayerDraftStorage') as typeof import('../../storage/prayerDraftStorage');
+  const {rows} = useRestoreTestStorage();
+  const day = '2026-11-27';
+  const examples = [
+    ['acts', {currentStep: 2, prayerTexts: {confession: 'Practice confession'}, supplicationTrackAnswered: false}],
+    ['open', {currentStep: 2, openPrayerText: 'Practice writing', openPrayerTrackAnswered: false}],
+    ['prayer-request', {currentStep: 2, personName: 'Jo', prayerNeed: 'Rest', trackAnswered: true}],
+    ['pray-for-someone', {currentStep: 3, personName: 'May', prayerText: 'Give her peace', trackAnswered: false}],
+  ] as const;
+  for (const [type, data] of examples) {
+    await savePrayerDraft({key: getPrayerDraftKey(type, day, 'activity-1'), selectedDate: day, type,
+      data: {...data, playbookId: 'old-playbook'}});
+  }
+  const document = await savedBackupDocument();
+  jest.mocked(archive.openLocalSnapshot).mockResolvedValue(document);
+  rows.clear();
+  render(<SampleLocalBackup />);
+  fireEvent.press(screen.getByText('Restore from backup'));
+  fireEvent.changeText(screen.getByLabelText('Backup recovery code'), '1'.repeat(32));
+  fireEvent.press(screen.getByText('Choose backup file'));
+  fireEvent.press(await screen.findByText('Compare with this device'));
+  const option = () => screen.findByRole('checkbox', {name: /Recover as standalone prayer drafts/});
+  const checkbox = await option();
+  expect(checkbox).not.toBeChecked();
+  expect(screen.queryByText('Add 4 missing entries')).toBeNull();
+  fireEvent.press(checkbox);
+  await screen.findByText('Add 4 missing entries');
+  fireEvent.press(await option());
+  await screen.findByText('Missing entries held for review · 4');
+  expect(rows.size).toBe(0);
+  fireEvent.press(await option());
+  fireEvent.press(await screen.findByText('Add 4 missing entries'));
+  expect(rows.size).toBe(0);
+  fireEvent.press(screen.getByText('Confirm additions'));
+  await screen.findByText('Added 4 missing entries to this journal.');
+  for (const [type, data] of examples) {
+    expect((await getPrayerDraft(getPrayerDraftKey(type, day)))?.data).toEqual(data);
+    expect(await getPrayerDraft(getPrayerDraftKey(type, day, 'activity-1'))).toBeNull();
+  }
+  expect(await compareLocalSnapshotResult(document, jest.fn(), true)).toMatchObject({count: 0, availableActivityCopies: 0});
+});
+
+it('holds conflicting activity drafts and protects later edits and interrupted standalone copies', async () => {
+  const {savePrayerDraft, getPrayerDraftKey, getPrayerDraft} = require('../../storage/prayerDraftStorage') as typeof import('../../storage/prayerDraftStorage');
+  const {rows, interruptWriteAt} = useRestoreTestStorage();
+  const day = '2026-11-27';
+  async function write(date: string, activity?: string) {
+    return savePrayerDraft({key: getPrayerDraftKey('open', date, activity), type: 'open', selectedDate: date,
+      data: {openPrayerText: activity ?? 'Standalone writing'}});
+  }
+  await write(day, 'first');
+  await write('2026-11-26', 'second');
+  await write('2026-11-26', 'third');
+  await write('2026-11-25', 'fourth');
+  await write('2026-11-25');
+  const document = await savedBackupDocument();
+  rows.clear();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn(), true);
+  const first = await compare();
+  expect(first).toMatchObject({count: 2, availableActivityCopies: 1, held: 3});
+  const existing = await write(day);
+  await expect(first.confirm()).rejects.toThrow(/changed/);
+  expect(await getPrayerDraft(existing.key)).toEqual(existing);
+  rows.clear();
+  interruptWriteAt(getPrayerDraftKey('open', day));
+  await expect((await compare()).confirm()).rejects.toThrow();
+  expect(rows.size).toBe(0);
+  await (await compare()).confirm();
+  expect(await getPrayerDraft(getPrayerDraftKey('open', '2026-11-26'))).toBeNull();
+  expect((await getPrayerDraft(getPrayerDraftKey('open', '2026-11-25')))?.data.openPrayerText).toBe('Standalone writing');
+});
+
+it('protects a prayer draft written after preview and holds linked and unreadable drafts', async () => {
+  const {savePrayerDraft, getPrayerDraftKey, getPrayerDraft} = require('../../storage/prayerDraftStorage') as typeof import('../../storage/prayerDraftStorage');
+  const {rows} = useRestoreTestStorage();
+  const selectedDate = '2026-11-26';
+  const draft = {key: getPrayerDraftKey('open', selectedDate), selectedDate, type: 'open' as const, data: {openPrayerText: 'From the file'}};
+  await savePrayerDraft(draft);
+  await savePrayerDraft({...draft, key: getPrayerDraftKey('open', selectedDate, 'activity-1')});
+  await savePrayerDraft({...draft, type: 'prayer-editor', key: getPrayerDraftKey('prayer-editor', selectedDate, 'request-1'),
+    data: {modalPrayerRequest: 'Reply'}});
+  await savePrayerDraft({...draft, type: 'acts', key: getPrayerDraftKey('acts', selectedDate), data: {prayerTexts: {confession: 123}}});
+  const document = await savedBackupDocument();
+  rows.clear();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  const first = await compare();
+  expect(first).toMatchObject({count: 1, held: 3});
+  const edited = await savePrayerDraft({...draft, data: {openPrayerText: 'New writing'}});
+  await expect(first.confirm()).rejects.toThrow(/changed/);
+  await savePrayerDraft({...draft, selectedDate: '2026-11-25', key: getPrayerDraftKey('open', '2026-11-25')});
+  const again = await compare();
+  expect(again).toMatchObject({count: 0, held: 3});
+  expect(again.groups.review).toMatchObject([{id: draft.key, backup: {excerpt: 'From the file'}, device: [{excerpt: 'New writing'}]}]);
+  expect(again.groups.deviceOnly).toHaveLength(1);
+  expect(await getPrayerDraft(draft.key)).toEqual(edited);
+});
+
+it('reopens a recovered Open Prayer in its regular text field and saves continued writing', async () => {
+  jest.doMock('../../context/IndustryStandardAuthContext', () => ({useAuth: () => ({user: null})}));
+  jest.doMock('../../services/hooks/usePrayerData', () => ({
+    useCreatePrayer: () => ({}), useUpdatePrayer: () => ({}), useDeletePrayer: () => ({}), useMarkPrayerRequestPrayed: () => ({}),
+    useMarkSupplicationAnswered: () => ({}), useACTSPrayerData: () => ({}),
+  }));
+  jest.doMock('@tanstack/react-query', () => ({useQueryClient: () => ({})}));
+  jest.doMock('react-native-safe-area-context', () => ({useSafeAreaInsets: () => ({left: 0, right: 0, top: 0, bottom: 0})}));
+  jest.doMock('../../components/NewSuccessModal', () => () => null);
+  jest.doMock('../../components/prayer/PrayerNeedPicker', () => () => null);
+  jest.doMock('../../utils/analytics', () => ({analytics: {}}));
+  jest.doMock('../../services/faithfulRhythmService', () => ({}));
+  const Editor = require('../../screens/PrayerJournalWalkthroughScreen').default;
+  const {savePrayerDraft, getPrayerDraftKey, getLatestPrayerDraft, getPrayerDraft} = require('../../storage/prayerDraftStorage') as typeof import('../../storage/prayerDraftStorage');
+  const {rows} = useRestoreTestStorage();
+  const day = '2026-11-26';
+  const key = getPrayerDraftKey('open', day);
+  await savePrayerDraft({key: getPrayerDraftKey('open', day, 'activity-1'), type: 'open', selectedDate: day, data: {currentStep: 2, openPrayerText: 'Remember this moment'}});
+  const document = await savedBackupDocument();
+  rows.clear();
+  await (await compareLocalSnapshotResult(document, jest.fn(), true)).confirm();
+  const draft = await getLatestPrayerDraft();
+  render(<Editor navigation={{}} route={{params: {selectedDate: draft?.selectedDate, initialPrayerType: draft?.type, showDescription: false}}} />);
+  const input = await screen.findByDisplayValue('Remember this moment');
+  fireEvent.changeText(input, 'Remember this moment and the people here');
+  await waitFor(async () => expect((await getPrayerDraft(key))?.data.openPrayerText).toBe('Remember this moment and the people here'), {timeout: 3500});
+});
+
+it.each(['list', 'details'])('restores the request and its unfinished response from the %s editor', async source => {
+  const {PrayerApi} = require('../../services/api/prayerApi') as typeof import('../../services/api/prayerApi');
+  const {savePrayerDraft, getPrayerDraft, getPrayerDraftKey} = require('../../storage/prayerDraftStorage') as typeof import('../../storage/prayerDraftStorage');
+  const {rows, interruptWriteAt} = useRestoreTestStorage();
+  const selectedDate = '2026-11-27';
+  const request = await PrayerApi.createPrayer({content: 'Practice request', person_name: 'Sam', selected_date: selectedDate,
+    prayer_type: 'people', is_prayer_request: true});
+  const key = getPrayerDraftKey('prayer-editor', selectedDate, request.id);
+  const prayerRequest = source === 'details' ? request : {id: request.id, content: request.content, person_name: 'Sam',
+    selected_date: selectedDate, user_id: 'local'};
+  const draft = await savePrayerDraft({key, type: 'prayer-editor', selectedDate,
+    data: {modalPrayerRequest: 'My unfinished response', prayerRequest}});
+  const document = await savedBackupDocument();
+  rows.clear();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  const first = await compare();
+  expect(first).toMatchObject({count: 2, held: 0});
+  interruptWriteAt(key);
+  await expect(first.confirm()).rejects.toThrow();
+  expect(rows.size).toBe(0);
+  await (await compare()).confirm();
+  expect((await PrayerApi.getPrayers('local', selectedDate))[0]).toEqual(request);
+  expect(await getPrayerDraft(key)).toEqual(draft);
+  expect((await compare()).groups.matching).toHaveLength(2);
+  await AsyncStorage.removeItem(key);
+  const replyOnly = await compare();
+  expect(replyOnly).toMatchObject({count: 1, held: 0});
+  await replyOnly.confirm();
+  jest.doMock('../../context/IndustryStandardAuthContext', () => ({useAuth: () => ({user: null})}));
+  jest.doMock('../../services/hooks/usePrayerData', () => ({
+    useCreatePrayer: () => ({}), useMarkPrayerRequestPrayed: () => ({}), useUpdatePrayer: () => ({}),
+  }));
+  jest.doMock('react-native-safe-area-context', () => ({useSafeAreaInsets: () => ({left: 0, right: 0, top: 0, bottom: 0})}));
+  const Editor = require('../../screens/PrayerEditorScreen').default;
+  const recovered = await getPrayerDraft(key);
+  render(<Editor navigation={{}} route={{params: {prayerRequest: recovered!.data.prayerRequest}}} />);
+  const input = await screen.findByDisplayValue('My unfinished response');
+  expect(screen.getByText('Practice request')).toBeOnTheScreen();
+  fireEvent.changeText(input, 'Continuing the same response');
+  await waitFor(async () => expect((await getPrayerDraft(key))?.data.modalPrayerRequest).toBe('Continuing the same response'), {timeout: 3000});
+}, 15000);
+
+it('holds an unverifiable response and preserves changes to the original request after comparison', async () => {
+  const {createLocalPrayer} = require('../../storage/prayerStorage') as typeof import('../../storage/prayerStorage');
+  const {savePrayerDraft, getPrayerDraftKey} = require('../../storage/prayerDraftStorage') as typeof import('../../storage/prayerDraftStorage');
+  const {rows} = useRestoreTestStorage();
+  const selectedDate = '2026-11-27';
+  const request = await createLocalPrayer({prayer_type: 'people', is_prayer_request: true, content: 'Practice request', selected_date: selectedDate});
+  const requestKey = 'prayer_local:' + selectedDate + ':' + request.id;
+  const key = getPrayerDraftKey('prayer-editor', selectedDate, request.id);
+  const snapshot = {id: request.id, content: request.content, selected_date: selectedDate, person_name: ''};
+  const save = (prayerRequest: object) => savePrayerDraft({key, type: 'prayer-editor', selectedDate,
+    data: {modalPrayerRequest: 'Practice response', prayerRequest}});
+  for (const altered of [{content: 'Different request'}, {user_id: 'another-account'}, {id: 'another-request'},
+    {selected_date: '2026-11-26'}, {metadata: {original_request_id: 'other'}}]) {
+    await save({...snapshot, ...altered});
+    const document = await savedBackupDocument();
+    rows.delete(key);
+    expect(await compareLocalSnapshotResult(document, jest.fn())).toMatchObject({count: 0, held: 1});
+  }
+  await save(snapshot);
+  const document = await savedBackupDocument();
+  rows.delete(key);
+  const preview = await compareLocalSnapshotResult(document, jest.fn());
+  rows.set(requestKey, JSON.stringify({...request, content: 'New writing on device'}));
+  await expect(preview.confirm()).rejects.toThrow(/changed/);
+  expect(await compareLocalSnapshotResult(document, jest.fn())).toMatchObject({count: 0, held: 1});
+  expect(rows.has(key)).toBe(false);
+});
+
+it('keeps a response in the archive when its local request cannot be restored', async () => {
+  const {createLocalPrayer} = require('../../storage/prayerStorage') as typeof import('../../storage/prayerStorage');
+  const {savePrayerDraft, getPrayerDraftKey} = require('../../storage/prayerDraftStorage') as typeof import('../../storage/prayerDraftStorage');
+  const {rows} = useRestoreTestStorage();
+  const selectedDate = '2026-11-27';
+  const request = await createLocalPrayer({prayer_type: 'people', is_prayer_request: true, content: 'Practice request', selected_date: selectedDate});
+  const requestKey = 'prayer_local:' + selectedDate + ':' + request.id;
+  for (const parent of [undefined, {...request, deleted: true}, {...request, linked_account_id: 'other-account'},
+    {...request, is_prayer_request: false}]) {
+    rows.clear();
+    if (parent) {rows.set(requestKey, JSON.stringify(parent));}
+    const key = getPrayerDraftKey('prayer-editor', selectedDate, request.id);
+    await savePrayerDraft({key, type: 'prayer-editor', selectedDate,
+      data: {modalPrayerRequest: 'Practice response', prayerRequest: parent ?? request}});
+    const document = await savedBackupDocument();
+    rows.clear();
+    const preview = await compareLocalSnapshotResult(document, jest.fn());
+    expect(preview.groups.backupOnly.find(item => item.id === key)?.reason).toBe('This response needs its original local prayer request.');
+    if (preview.count) {await preview.confirm();}
+    expect(rows.has(key)).toBe(false);
+  }
+});
+
+const guidedDraft = {
+  format: 'guided_reflection_v1' as const, pathId: 'something-bothering-me', pathTitle: 'Something is bothering me',
+  entryTitle: 'A quiet conversation', completed: false, currentStepId: 'look-clearly',
+  answers: [
+    {stepId: 'name-it', text: 'We talked', notes: []},
+    {stepId: 'look-clearly', fields: {facts: 'We made time'}, notes: [{id: 'question', kind: 'text' as const, text: 'My next thought'}]},
+  ],
+};
+
+it('restores a guided draft, opens its saved step and continues writing in the regular editor', async () => {
+  jest.doMock('react-native-safe-area-context', () => ({useSafeAreaInsets: () => ({left: 0, right: 0, top: 0, bottom: 0})}));
+  jest.doMock('../../components/journal/shared/DraggableJournalBlock', () => ({children}: {children: React.ReactNode}) => children);
+  jest.doMock('react-native-sound', () => jest.fn());
+  jest.doMock('../../components/ScriptureReaderModal', () => () => null);
+  jest.doMock('../../services/scriptureReaderService', () => ({}));
+  const Editor = require('../../components/journal/GuidedReflectionExperience').default;
+  const {saveGuidedReflectionDraft, loadGuidedReflectionDraft, guidedReflectionDraftKey} = require('../../storage/guidedReflectionDraftStorage') as typeof import('../../storage/guidedReflectionDraftStorage');
+  const {rows, interruptWriteAt} = useRestoreTestStorage();
+  const day = '2026-11-27';
+  await saveGuidedReflectionDraft(day, guidedDraft);
+  const document = await savedBackupDocument();
+  expect(inspectLocalSnapshotResult(document).entrySections).toContainEqual(['Guided reflection drafts', 1]);
+  rows.clear();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  const preview = await compare();
+  expect(preview).toMatchObject({count: 1, held: 0});
+  interruptWriteAt(guidedReflectionDraftKey(day, guidedDraft.pathId));
+  await expect(preview.confirm()).rejects.toThrow();
+  expect(rows.size).toBe(0);
+  await (await compare()).confirm();
+  expect(await loadGuidedReflectionDraft(day, guidedDraft.pathId)).toEqual(guidedDraft);
+  expect((await compare()).groups.matching).toHaveLength(1);
+  render(<Editor selectedDate={day} onSelectQuestion={jest.fn()} onCancel={jest.fn()} onSave={jest.fn()} />);
+  fireEvent.press(await screen.findByText(guidedDraft.pathTitle));
+  expect(await screen.findByText('LOOK CLEARLY')).toBeTruthy();
+  expect(await screen.findByDisplayValue('We made time')).toBeTruthy();
+  fireEvent.changeText(await screen.findByDisplayValue('My next thought'), 'My continued thought');
+  await waitFor(async () => {
+    const draft = await loadGuidedReflectionDraft(day, guidedDraft.pathId);
+    expect(draft?.currentStepId).toBe('look-clearly');
+    expect(draft?.answers.find(answer => answer.stepId === 'look-clearly')?.notes).toEqual(expect.arrayContaining([
+      expect.objectContaining({id: 'question', text: 'My continued thought'}),
+    ]));
+    expect(draft?.answers.find(answer => answer.stepId === 'respond')).toBeDefined();
+  });
+});
+
+it('protects guided writing on the device and holds media, unknown paths and unreadable answers', async () => {
+  const {saveGuidedReflectionDraft, guidedReflectionDraftKey} = require('../../storage/guidedReflectionDraftStorage') as typeof import('../../storage/guidedReflectionDraftStorage');
+  const {rows} = useRestoreTestStorage();
+  const day = '2026-11-27';
+  const key = (date: string) => guidedReflectionDraftKey(date, guidedDraft.pathId);
+  await saveGuidedReflectionDraft(day, guidedDraft);
+  [
+    {answers: [{stepId: 'name-it', notes: [{id: 'p', kind: 'photo', text: '', uri: 'original.jpg'}]}]},
+    {answers: [{stepId: 'name-it', notes: [{id: 'v', kind: 'voice', text: ''}]}]},
+    {answers: [{stepId: 'name-it', selected: [false], notes: []}]},
+    {answers: [{stepId: 'name-it', notes: [{id: 'orphan', kind: 'text', text: 'nested', parentColumnId: 'missing', columnSide: 'left'}]}]},
+    {currentStepId: 'future-step'}, {completed: true}, {pathId: 'unknown'},
+  ].forEach((changes, i) => {
+    rows.set(key('2026-11-0' + (i + 1)), JSON.stringify({...guidedDraft, ...changes}));
+  });
+  const document = await savedBackupDocument();
+  rows.clear();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  const preview = await compare();
+  expect(preview).toMatchObject({count: 1, held: 7});
+  expect(preview.groups.backupOnly.filter(item => item.reason.includes('media'))).toHaveLength(2);
+  expect(preview.groups.backupOnly.some(item => item.reason.includes('note blocks'))).toBe(true);
+  await saveGuidedReflectionDraft(day, {...guidedDraft, entryTitle: 'Device edit'});
+  await expect(preview.confirm()).rejects.toThrow(/changed/);
+  await saveGuidedReflectionDraft('2026-11-28', guidedDraft);
+  const later = await compare();
+  expect(later).toMatchObject({count: 0, held: 7});
+  expect(later.groups.review[0].device[0].title).toBe('Device edit');
+  expect(later.groups.deviceOnly).toHaveLength(1);
+  expect(rows.size).toBe(2);
+});
+
+const meetingDraft = {
+  selectedDate: '2026-11-27', sessionNoteType: 'meeting' as const, reflectionId: null,
+  title: 'Planning meeting', mainScripture: '', mainScriptureInput: '', series: '', part: '', speaker: 'Team',
+  church: '', blocks: [{id: 'idea', kind: 'text' as const, text: 'Meet on Friday'}], notice: '', carry: '',
+  prayer: '', prayerAnswer: '', showDetails: true, stage: 2 as const, reflectionStep: 0,
+};
+
+it('restores standalone and record-linked Session Note writing together, rolls back a failure and recognizes a repeat', async () => {
+  const {saveSessionNotesDraft, loadSessionNotesDraft, sessionNotesDraftKey} = require('../../storage/sessionNotesDraftStorage') as typeof import('../../storage/sessionNotesDraftStorage');
+  const {createLocalReflection} = require('../../storage/reflectionStorage') as typeof import('../../storage/reflectionStorage');
+  const {rows, interruptWriteAt} = useRestoreTestStorage();
+  const day = meetingDraft.selectedDate;
+  const parent = await createLocalReflection({type: 'sermon', selected_date: day, title: 'Original note',
+    content: JSON.stringify({blocks: []}), metadata: {is_complete: true}});
+  const standalone = await saveSessionNotesDraft(meetingDraft);
+  const linked = await saveSessionNotesDraft({...meetingDraft, sessionNoteType: 'sermon', reflectionId: parent.id,
+    title: 'Edited title'});
+  const linkedKey = sessionNotesDraftKey(day, 'sermon', parent.id);
+  linked.updatedAt = new Date(Date.parse(parent.updated_at) + 1000).toISOString();
+  rows.set(linkedKey, JSON.stringify(linked));
+  const document = await savedBackupDocument();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  expect(inspectLocalSnapshotResult(document).entrySections).toContainEqual(['Session Note drafts', 2]);
+  rows.clear();
+  const first = await compare();
+  expect(first).toMatchObject({count: 3, held: 0});
+  interruptWriteAt(linkedKey);
+  await expect(first.confirm()).rejects.toThrow();
+  expect(rows.size).toBe(0);
+  await (await compare()).confirm();
+  expect(await loadSessionNotesDraft(day, 'meeting')).toEqual(standalone);
+  expect(await loadSessionNotesDraft(day, 'sermon', parent.id)).toEqual(linked);
+  expect((await compare()).groups.matching).toHaveLength(3);
+  rows.delete(linkedKey);
+  const key = Array.from(rows.keys()).find(key => key.endsWith(':' + parent.id))!;
+  rows.set(key, JSON.stringify({...JSON.parse(rows.get(key)!), title: 'Changed on this device'}));
+  expect(await compare()).toMatchObject({count: 0, held: 1});
+});
+
+it('preserves competing Session Note writing and holds orphaned edits, media and invalid editor steps', async () => {
+  const {saveSessionNotesDraft, sessionNotesDraftKey} = require('../../storage/sessionNotesDraftStorage') as typeof import('../../storage/sessionNotesDraftStorage');
+  const {rows} = useRestoreTestStorage();
+  const saved = await saveSessionNotesDraft(meetingDraft);
+  [{stage: '2'}, {blocks: [{id: 'p', kind: 'photo', text: '', uri: 'local.jpg'}]},
+    {blocks: [{id: 'v', kind: 'voice', text: ''}]}, {reflectionId: 'missing-note'}].forEach((change, i) => {
+    const draft = {...saved, ...change, selectedDate: '2026-11-0' + (i + 1)};
+    rows.set(sessionNotesDraftKey(draft.selectedDate, 'meeting', draft.reflectionId), JSON.stringify(draft));
+  });
+  const document = await savedBackupDocument();
+  rows.clear();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  const preview = await compare();
+  expect(preview).toMatchObject({count: 1, held: 4});
+  await saveSessionNotesDraft({...meetingDraft, title: 'Newer device writing'});
+  await expect(preview.confirm()).rejects.toThrow(/changed/);
+  const reviewed = await compare();
+  expect(reviewed).toMatchObject({count: 0, held: 4});
+  expect(reviewed.groups.review[0]?.device[0].title).toBe('Newer device writing');
+});
+
+it('restores all eight routine draft formats, reopens through the daily draft hook and retries interrupted additions', async () => {
+  const {renderHook} = require('@testing-library/react-native') as typeof import('@testing-library/react-native');
+  const {useRoutineDraft} = require('../../hooks/useRoutineDraft') as typeof import('../../hooks/useRoutineDraft');
+  const {rows, interruptWriteAt} = useRestoreTestStorage();
+  const day = '2026-11-27';
+  const drafts: Array<['morning' | 'evening', string, unknown]> = [
+    ['morning', 'underneath', 'Still thinking'],
+    ['morning', 'carry', {selectedAttributes: [], customAttribute: 'Patience', showCustomInput: true}],
+    ['morning', 'todays_focus', {personalText: 'Call home', priorities: ['Listen'], customFocus: ''}],
+    ['morning', 'todos', [{text: 'Call home'}, {text: ''}, {text: ''}]],
+    ['evening', 'gratitude', ['A visit', '', '']],
+    ['evening', 'win', {selectedWinTypeId: 'showed-up', quietWin: 'I went', customWin: '', isOtherStateActive: false}],
+    ['evening', 'looking_forward', {lookingAheadText: 'Our walk', customEmotion: ''}],
+    ['evening', 'wisdom', {selectedIds: [], applications: {}, customWisdom: 'Make time', showCustom: true, text: ''}],
+  ];
+  for (const [routine, step, value] of drafts) {
+    rows.set(['routine_draft', routine, day, step].join(':'), JSON.stringify(value));
+  }
+  const original = new Map(rows);
+  const document = await savedBackupDocument();
+  expect(inspectLocalSnapshotResult(document).entrySections).toContainEqual(['Routine drafts', 8]);
+  rows.clear();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  const preview = await compare();
+  expect(preview).toMatchObject({count: 8, held: 0});
+  interruptWriteAt('routine_draft:morning:' + day + ':underneath');
+  await expect(preview.confirm()).rejects.toThrow();
+  expect(rows.size).toBe(0);
+  await (await compare()).confirm();
+  expect(rows).toEqual(original);
+  expect((await compare()).groups.matching).toHaveLength(8);
+  for (const [routine, step, value] of drafts) {
+    const restore = jest.fn();
+    const hook = renderHook(() => useRoutineDraft(routine, day, step, null, restore));
+    await waitFor(() => expect(restore).toHaveBeenCalledWith(value));
+    hook.unmount();
+  }
+});
+
+it('holds completed, linked and malformed routine drafts and preserves writing entered after comparison', async () => {
+  const {rows} = useRestoreTestStorage();
+  const {saveRoutineState} = require('../../storage/routineStateStorage') as typeof import('../../storage/routineStateStorage');
+  const day = '2026-11-27';
+  const key = 'routine_draft:morning:' + day + ':underneath';
+  rows.set(key, JSON.stringify('Backup writing'));
+  rows.set('routine_draft:morning:' + day + ':todos', JSON.stringify([{text: 'Prior item', id: 'prior-id'}]));
+  rows.set('routine_draft:evening:' + day + ':gratitude', JSON.stringify([false]));
+  rows.set('routine_draft:morning:2026-02-30:underneath', JSON.stringify('Unverified date'));
+  rows.set('routine_draft:evening:' + day + ':underneath', JSON.stringify('Wrong routine'));
+  const document = await savedBackupDocument();
+  rows.clear();
+  const compare = () => compareLocalSnapshotResult(document, jest.fn());
+  const preview = await compare();
+  expect(preview).toMatchObject({count: 1, held: 4});
+  rows.set(key, JSON.stringify('Device writing'));
+  await expect(preview.confirm()).rejects.toThrow(/changed/);
+  expect((await compare()).groups.review[0].id).toBe(key);
+  rows.delete(key);
+  await saveRoutineState('morning', day, {completed_steps: ['underneath']});
+  expect(await compare()).toMatchObject({count: 0, held: 5});
 });

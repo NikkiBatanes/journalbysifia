@@ -149,3 +149,13 @@ test('rejects a caller-controlled media payload', () => {
     ),
   );
 });
+
+test('keeps file reads forbidden inside the debug signing helper', () => {
+  const moduleSource = sources.moduleSource.replace('NSData *tag =', 'NSData *leak = [NSData dataWithContentsOfURL:url];\n    NSData *tag =');
+  assert.equal(inspectIosProvider({...sources, moduleSource}).approved, false);
+});
+
+test('rejects NSData pointers outside the debug signing helper', () => {
+  const moduleSource = sources.moduleSource + '\nNSData *customerBytes;';
+  assert.equal(inspectIosProvider({...sources, moduleSource}).approved, false);
+});

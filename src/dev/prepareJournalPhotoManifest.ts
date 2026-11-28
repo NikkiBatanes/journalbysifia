@@ -1,3 +1,4 @@
+import {isManagedJournalPhoto, resolveJournalPhoto, restoreJournalPhotos} from '../storage/journalManagedPhoto';
 import {v4 as uuid} from 'uuid';
 import {JOURNAL_BACKUP_APP_IDENTIFIER, journalBackupFromInventory, type JournalBackupEnvelopeV1} from '../services/journalBackupContract';
 import {
@@ -9,78 +10,109 @@ import {buildJournalBackupInventory} from '../services/journalBackupInventory';
 import {captureJournalForAdditions, addReviewedJournalEntries} from '../services/journalBackupRestoreExecutor';
 import {createJournalRestoreStorage} from '../storage/journalRestoreStorage';
 import {localJournalMutations} from '../storage/journalMutationCoordinator';
-import {reviewJournalBackupEntries} from '../services/compareJournalBackupEntries';
+import {reviewSavedReviewAdditions} from '../services/reviewSavedReviewAdditions';
+import {reviewWritingDraftAdditions} from '../services/reviewWritingDraftAdditions';
+import {reviewPrayerDraftAdditions} from '../services/reviewPrayerDraftAdditions';
+import {reviewRoutineAdditions} from '../services/reviewRoutineAdditions';
+import {reviewBibleStudyAdditions} from '../services/reviewBibleStudyAdditions';
+import {isEditedOfflineEntry, isLocalEntry, type EntryOwnership, reviewJournalBackupEntries} from '../services/compareJournalBackupEntries';
 import {planJournalBackupRestore} from '../services/journalBackupRestorePlan';
-import {journalBackupPhotoResolver, validateArchivePhotoBlocks} from '../services/journalBackupPhotoBlocks';
+import {backupBlockCollections, journalBackupPhotoResolver, validateArchivePhotoBlocks} from '../services/journalBackupPhotoBlocks';
 
-export class LinkedBackupPhotoError extends Error {}
+export class BackupPhotoExportError extends Error {
+  constructor(section: string, date: string, photoNumber: number, reason: string) {
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(date) ? ` on ${date}` : '';
+    super(`${section}${day}, photo ${photoNumber}. ${reason}`);
+  }
+}
 
 type Fingerprint = (uri: string, remaining: number) => Promise<string>;
 
+function photoIdentity(asset: JournalBackupArchiveAssetV1) {
+  return [asset.mediaType, asset.byteLength, asset.sha256].join(':');
+}
+
 // Prepares the canonical journal, reflection and prayer photo blocks in a local
 // snapshot. Device paths for these blocks stay outside the serializable manifest.
-export async function prepareJournalPhotoExport(backup: JournalBackupEnvelopeV1, describe: Fingerprint) {
+export async function prepareJournalPhotoExport(backup: JournalBackupEnvelopeV1, describe: Fingerprint,
+  localPhotoCopies?: Map<string, string>) {
   const byUri = new Map<string, JournalBackupArchiveAssetV1>();
   let assetBytes = 0;
+  const sourceFiles = new Map<string, string>();
 
-  async function project<T extends {id: string; metadata?: Record<string, unknown>}>(records: T[]) {
+  async function project<T extends EntryOwnership & {id: string; selected_date: string; metadata?: Record<string, unknown>}>(records: T[], section: string) {
     const projected: T[] = [];
     for (const entry of records) {
-      const blocks = entry.metadata?.journalBlocks;
-      if (blocks === undefined) {
-        projected.push(entry);
-        continue;
-      }
-      if (!Array.isArray(blocks)) {throw new Error('Invalid journal blocks');}
-      const journalBlocks = [];
-      for (const block of blocks) {
-        if (!block || typeof block.kind !== 'string') {throw new Error('Invalid journal block');}
-        if (block.kind !== 'photo' || block.uri == null || block.uri === '') {
-          journalBlocks.push(block);
-          continue;
-        }
-        const uri = block.uri;
-        if (typeof uri === 'string' && /^https?:\/\//i.test(uri)) {
-          throw new LinkedBackupPhotoError('Photo is linked from the web');
-        }
-        if (typeof uri !== 'string' || uri.length > 4096 || !uri.startsWith('file:///')) {
-          throw new Error('Unsupported photo reference');
-        }
-        let asset = byUri.get(uri);
-        if (!asset) {
-          if (byUri.size >= limits.maxAssetCount) {throw new Error('Photo count limit exceeded');}
-          const remaining = limits.maxTotalAssetBytes - assetBytes;
-          const result = /^(\d{1,10}):([a-f0-9]{64})$/.exec(await describe(uri, remaining));
-          const byteLength = Number(result?.[1]);
-          if (!result || byteLength <= 0 || byteLength > Math.min(remaining, limits.maxAssetBytes)) {
-            throw new Error('Could not verify a referenced photo');
+      let result = entry;
+      let photoNumber = 0;
+      for (const group of backupBlockCollections(entry)) {
+        if (!group.blocks.some(block => block.kind === 'photo' && block.uri != null && block.uri !== '')) {continue;}
+        const journalBlocks = [];
+        for (const block of group.blocks) {
+          if (block.kind === 'photo') {photoNumber++;}
+          if (block.kind !== 'photo' || block.uri == null || block.uri === '') {
+            journalBlocks.push(block);
+            continue;
           }
-          const assetId = uuid();
-          const mediaType = uri.endsWith('.png') ? 'image/png' : 'image/jpeg';
-          asset = {
-            assetId,
-            path: 'objects/' + assetId,
-            ownerRecordId: entry.id,
-            kind: 'image',
-            byteLength,
-            sha256: result[2],
-            mediaType,
-          };
-          byUri.set(uri, asset);
-          assetBytes += byteLength;
+          const uri = block.uri;
+          const photoError = (reason: string) => new BackupPhotoExportError(section, entry.selected_date, photoNumber, reason);
+          if (typeof uri === 'string' && /^https?:\/\//i.test(uri)) {
+            throw photoError('This photo links to the web. Replace it with a copy saved on your device and try again.');
+          }
+          if (typeof uri !== 'string' || uri.length > 4096 || (!uri.startsWith('file:///') && !isManagedJournalPhoto(uri)) || /[\r\n\t]/.test(uri)) {
+            throw photoError('This photo location is unsupported. Replace the attachment with a local JPEG or PNG and try again.');
+          }
+          let asset = byUri.get(uri);
+          if (!asset) {
+            if (byUri.size >= limits.maxAssetCount) {throw photoError('The backup exceeds the photo count limit.');}
+            const remaining = limits.maxTotalAssetBytes - assetBytes;
+            let description: string;
+            try {
+              const file = await resolveJournalPhoto(uri);
+              description = await describe(file, remaining);
+              sourceFiles.set(uri, file);
+            } catch {
+              throw photoError('Journal could not read this photo. Check that it opens on this device and try again.');
+            }
+            if (description === '-1') {throw photoError('The photo file is missing. Reattach a saved copy and try again.');}
+            if (description === '-2') {throw photoError('This photo format or location is unsupported. Replace the attachment with a local JPEG or PNG and try again.');}
+            if (description === '-4') {throw photoError('Adding this photo exceeds the backup size limit.');}
+            const result = /^(\d{1,10}):([a-f0-9]{64})$/.exec(description);
+            const byteLength = Number(result?.[1]);
+            if (!result || byteLength <= 0 || byteLength > Math.min(remaining, limits.maxAssetBytes)) {
+              throw photoError('Journal could not verify this photo. Check that it opens on this device and try again.');
+            }
+            const assetId = uuid();
+            const mediaType = uri.endsWith('.png') ? 'image/png' : 'image/jpeg';
+            asset = {
+              assetId,
+              path: 'objects/' + assetId,
+              ownerRecordId: entry.id,
+              kind: 'image',
+              byteLength,
+              sha256: result[2],
+              mediaType,
+            };
+            byUri.set(uri, asset);
+            assetBytes += byteLength;
+          }
+          if (localPhotoCopies && isManagedJournalPhoto(uri) && (isLocalEntry(entry) || isEditedOfflineEntry(entry))) {
+            localPhotoCopies.set(photoIdentity(asset), uri);
+          }
+          journalBlocks.push({...block, uri: asset.path});
         }
-        journalBlocks.push({...block, uri: asset.path});
+        result = group.replace(result, journalBlocks);
       }
-      projected.push({...entry, metadata: {...entry.metadata, journalBlocks}});
+      projected.push(result);
     }
     return projected;
   }
   const inventory = backup.inventory;
   const projected = {
     ...inventory,
-    journalRecords: await project(inventory.journalRecords),
-    reflectionRecords: await project(inventory.reflectionRecords),
-    prayerRecords: await project(inventory.prayerRecords),
+    journalRecords: await project(inventory.journalRecords, 'Journal entry'),
+    reflectionRecords: await project(inventory.reflectionRecords, 'Reflection'),
+    prayerRecords: await project(inventory.prayerRecords, 'Prayer'),
   };
   const manifest: JournalBackupArchiveManifestV1 = {
     format: JOURNAL_BACKUP_ARCHIVE_FORMAT,
@@ -94,8 +126,7 @@ export async function prepareJournalPhotoExport(backup: JournalBackupEnvelopeV1,
   };
   if (!validateJournalBackupArchiveManifest(manifest).valid) {throw new Error('Invalid archive manifest');}
   const sources = Array.from(byUri, ([uri, asset]) => {
-    if (/[\r\n\t]/.test(uri)) {throw new Error('Invalid picker URI');}
-    return [asset.byteLength, asset.sha256, uri].join('\t');
+    return [asset.byteLength, asset.sha256, sourceFiles.get(uri)].join('\t');
   }).join('\n');
   return {manifest, sources};
 }
@@ -129,6 +160,19 @@ function verifiedManifest(result: string) {
   return checked.manifest;
 }
 
+function appendMissingIndexes(plan: ReturnType<typeof planJournalBackupRestore>, before: ReadonlyMap<string, string>,
+  added: ReadonlySet<string>, forReviews: boolean) {
+  return plan.operations.flatMap(op => {
+    if (op.kind !== 'index' || op.key.startsWith('review_local_index:') !== forReviews) {return [];}
+    const ids = (JSON.parse(op.value) as string[]).filter(id => added.has(id));
+    if (!ids.length) {return [];}
+    const existing: unknown = JSON.parse(before.get(op.key) ?? '[]');
+    if (!Array.isArray(existing) || existing.some(id => typeof id !== 'string')) {throw new Error('Invalid device index');}
+    const included = new Set(existing);
+    return [{...op, value: JSON.stringify([...existing, ...ids.filter(id => !included.has(id))])}];
+  });
+}
+
 // Both destinations append to existing indexes in their original order. The caller
 // selects only absent records after applying the destination's media rules.
 export function planMissingLocalEntries(plan: ReturnType<typeof planJournalBackupRestore>,
@@ -139,46 +183,123 @@ export function planMissingLocalEntries(plan: ReturnType<typeof planJournalBacku
   const records = plan.operations.filter(op => {
     if (op.kind !== 'record' || !sections.has(op.section) || before.has(op.key)) {return false;}
     const entry = JSON.parse(op.value);
-    if (entry.deleted || entry.server_id != null || entry.linked_account_id != null || entry.user_id != null ||
-        (entry.sync_status != null && entry.sync_status !== 'local')) {return false;}
+    if (!isLocalEntry(entry)) {return false;}
     if (!include(entry.id)) {return false;}
     added.add(entry.id);
     return true;
   });
-  const indexes = plan.operations.flatMap(op => {
-    if (op.kind !== 'index' || op.key.startsWith('review_local_index:')) {return [];}
-    const ids = (JSON.parse(op.value) as string[]).filter(id => added.has(id));
-    if (!ids.length) {return [];}
-    const existing: unknown = JSON.parse(before.get(op.key) ?? '[]');
-    if (!Array.isArray(existing) || existing.some(id => typeof id !== 'string')) {throw new Error('Invalid device index');}
-    const included = new Set(existing);
-    return [{...op, value: JSON.stringify([...existing, ...ids.filter(id => !included.has(id))])}];
-  });
+  const indexes = appendMissingIndexes(plan, before, added, false);
   return {...plan, operations: [...records, ...indexes], operationCounts: {record: records.length, index: indexes.length}};
 }
 
-export async function compareLocalSnapshotResult(document: string, describe: Fingerprint) {
+export function mediaRestoreToken(document: string): string | undefined {
+  const end = document.indexOf('\n');
+  if (end <= 0) {return undefined;}
+  const token = JSON.parse(document.slice(0, end)).mediaRestoreToken;
+  return typeof token === 'string' && /^[0-9a-f]{32}$/.test(token) ? token : undefined;
+}
+
+function archivedPhotoLeaf(asset: JournalBackupArchiveAssetV1) {
+  if (asset.byteLength > 16 * 1024 * 1024) {return undefined;}
+  if (asset.mediaType === 'image/png') {return asset.assetId + '.png';}
+  if (asset.mediaType === 'image/jpeg') {return asset.assetId + '.jpg';}
+  return undefined;
+}
+
+export async function compareLocalSnapshotResult(document: string, describe: Fingerprint, includeActivityCopies = false) {
   const saved = verifiedManifest(document);
+  const token = mediaRestoreToken(document);
   const storage = createJournalRestoreStorage('');
   const before = await captureJournalForAdditions(storage, localJournalMutations);
   const device = journalBackupFromInventory(buildJournalBackupInventory(Array.from(before)));
-  const current = await prepareJournalPhotoManifest(device, describe);
+  const localPhotoCopies = new Map<string, string>();
+  const {manifest: current} = await prepareJournalPhotoExport(device, describe, localPhotoCopies);
   const groups = reviewJournalBackupEntries(saved, current);
   const missing = new Map(groups.backupOnly.map(item => [item.id, item]));
-  const plan = planJournalBackupRestore(saved.backup);
-  for (const item of missing.values()) {item.reason = 'Held for account verification.';}
+  const assets = new Map(saved.assets.map(asset => [asset.path, asset]));
+  const checksByEntry = new Map<string, Map<string, JournalBackupArchiveAssetV1>>();
+  const inventory = saved.backup.inventory;
+  function localize<T extends {id: string} & EntryOwnership>(record: T) {
+    if (!missing.has(record.id)) {return record;}
+    const localRecord = isEditedOfflineEntry(record) ? {...record, sync_status: 'local'} : record;
+    if (!isLocalEntry(localRecord)) {return record;}
+    const checks = new Map<string, JournalBackupArchiveAssetV1>();
+    let result = localRecord;
+    for (const group of backupBlockCollections(record)) {
+      if (!group.blocks.some(block => block.kind === 'photo' && block.uri)) {continue;}
+      const blocks = [];
+      for (const block of group.blocks) {
+        if (block.kind !== 'photo' || !block.uri) {blocks.push(block); continue;}
+        // reviewJournalBackupEntries has verified each path against the archive inventory.
+        const asset = assets.get(block.uri)!;
+        const leaf = token && archivedPhotoLeaf(asset);
+        const uri = localPhotoCopies.get(photoIdentity(asset)) ?? (leaf && ('journal-photo://' + leaf));
+        if (!uri) {return localRecord;}
+        checks.set(uri, asset);
+        blocks.push({...block, uri});
+      }
+      result = group.replace(result, blocks);
+    }
+    checksByEntry.set(record.id, checks);
+    return result;
+  }
+  const plan = planJournalBackupRestore({...saved.backup, inventory: {...inventory,
+    journalRecords: inventory.journalRecords.map(localize),
+    reflectionRecords: inventory.reflectionRecords.map(localize),
+    prayerRecords: inventory.prayerRecords.map(localize),
+  }});
+  const photosToVerify = new Map<string, JournalBackupArchiveAssetV1>();
+  const imports = new Map<string, string>();
+  missing.forEach(item => {item.reason = 'Held for account verification.';});
   const additions = planMissingLocalEntries(plan, before, id => {
     const item = missing.get(id);
     if (!item) {return false;}
-    item.reason = item.backup?.photos ? 'Held for photo restore.' : 'Ready to add to this device.';
-    return !item.backup?.photos;
+    const checks = checksByEntry.get(id);
+    if (!checks) {item.reason = 'Held for photo restore.'; return false;}
+    let needsImport = false;
+    checks.forEach((asset, uri) => {
+      if (localPhotoCopies.has(photoIdentity(asset))) {photosToVerify.set(uri, asset);}
+      else {
+        imports.set(asset.assetId, archivedPhotoLeaf(asset)!);
+        needsImport = true;
+      }
+    });
+    item.reason = needsImport ? 'Ready to add with photos from this backup.' : checks.size ? 'Ready to add with photos already saved in this journal.' : 'Ready to add to this device.';
+    return true;
   });
+  const readyIds = new Set(groups.matching.map(item => item.id));
+  for (const op of additions.operations) {
+    if (op.kind === 'record') {readyIds.add(JSON.parse(op.value).id);}
+  }
+  const studies = reviewBibleStudyAdditions(plan, before, groups, readyIds);
+  const routines = reviewRoutineAdditions(plan, before, groups, readyIds);
+  const reviews = reviewSavedReviewAdditions(plan, inventory, device.inventory, before, groups, readyIds);
+  const prayerDrafts = reviewPrayerDraftAdditions(plan, device.inventory.prayerDrafts, groups, inventory.prayerRecords, readyIds, includeActivityCopies);
+  const drafts = [
+    ...prayerDrafts.additions,
+    ...reviewWritingDraftAdditions(plan, inventory, device.inventory, groups, readyIds),
+  ];
+  const reviewIds = new Set<string>(reviews.map(op => JSON.parse(op.value).id));
+  const reviewIndexes = appendMissingIndexes(plan, before, reviewIds, true);
+  additions.operations.push(...studies, ...routines, ...reviews, ...reviewIndexes, ...drafts);
+  additions.operationCounts.index += reviewIndexes.length;
+  additions.operationCounts.record += studies.length + routines.length + reviews.length + drafts.length;
   const count = additions.operationCounts.record;
   let available = count > 0;
-  return {groups, count, held: missing.size - count, async confirm() {
+  return {groups, count, availableActivityCopies: prayerDrafts.availableCopies, includeActivityCopies, held: groups.backupOnly.length - count, importsPhotos: imports.size > 0, async confirm() {
     if (!available) {throw new Error('Compare this backup again.');}
     available = false;
     try {
+      for (const [uri, asset] of Array.from(photosToVerify)) {
+        const file = await resolveJournalPhoto(uri);
+        if (await describe(file, asset.byteLength) !== asset.byteLength + ':' + asset.sha256) {
+          throw new Error('The local photo changed after comparison.');
+        }
+      }
+      if (imports.size && token) {
+        const sources = saved.assets.map(asset => [asset.byteLength, asset.sha256, imports.get(asset.assetId) ?? '-'].join('\t'));
+        await restoreJournalPhotos(token, sources.join('\n'));
+      }
       return await addReviewedJournalEntries(storage, localJournalMutations, additions, before, uuid());
     } finally {
       before.clear();
@@ -214,19 +335,26 @@ export function inspectLocalSnapshotResult(result: string) {
   if (!plan.valid) {throw new Error('Invalid restore mapping');}
   const inventory = backup.inventory;
   validateArchivePhotoBlocks([...inventory.journalRecords, ...inventory.reflectionRecords, ...inventory.prayerRecords], assets);
-  const sections: Record<string, number> = {
+  const entrySections: Record<string, number> = {
     'Journal records': inventory.journalRecords.length,
     'Reflections': inventory.reflectionRecords.length,
     'Prayers': inventory.prayerRecords.length,
     'Bible studies': inventory.bibleStudySessions.length,
-    'Routine records': inventory.routineStates.length,
+    'Routine drafts': inventory.authoredDrafts.routines.length,
+    'Routine progress': inventory.routineStates.length,
+    'Prayer drafts': inventory.prayerDrafts.length,
+    'Session Note drafts': inventory.authoredDrafts.sessionNotes.length,
+    'Guided reflection drafts': inventory.authoredDrafts.guidedReflections.length,
     'Reviews': inventory.reviews.length,
-    'Drafts': inventory.prayerDrafts.length + inventory.authoredDrafts.sessionNotes.length +
-      inventory.authoredDrafts.guidedReflections.length + inventory.authoredDrafts.routines.length,
+  };
+  const fileOnlySections: Record<string, number> = {
     'Gospel records': inventory.gospelAuthoredContent.length,
     'Settings': inventory.preferences.length + (inventory.reviewSettings === null ? 0 : 1),
+    'Older records': inventory.legacyAuthoredContent.journalRecords.length + inventory.legacyAuthoredContent.reflectionLogs.length,
   };
-  const legacyCount = inventory.legacyAuthoredContent.journalRecords.length + inventory.legacyAuthoredContent.reflectionLogs.length;
-  return {createdAt, sections: Object.entries(sections).filter(([, count]) => count > 0),
-    legacyCount, photos: totals.assets, photoBytes: totals.assetBytes, records: totals.records};
+  return {
+    createdAt, records: totals.records, photos: totals.assets, photoBytes: totals.assetBytes,
+    entrySections: Object.entries(entrySections).filter(([, count]) => count > 0),
+    fileOnlySections: Object.entries(fileOnlySections).filter(([, count]) => count > 0),
+  };
 }

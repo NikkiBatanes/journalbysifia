@@ -29,7 +29,7 @@ import ThemedText from '../components/common/ThemedText';
 import { withErrorBoundary } from '../components/ErrorBoundary/withErrorBoundary';
 import { triggerLightHaptic, triggerMediumHaptic, triggerSuccessHaptic } from '../utils/haptics';
 import { useAuth } from '../context/IndustryStandardAuthContext';
-import { toLocalDateString } from '../utils/date';
+import { fromLocalDateString, toLocalDateString } from '../utils/date';
 import { useCreatePrayer, useUpdatePrayer, useACTSPrayerData, useDeletePrayer, useMarkSupplicationAnswered } from '../services/hooks/usePrayerData';
 import { analytics } from '../utils/analytics';
 import { isToday, isYesterday, startOfDay } from 'date-fns';
@@ -1258,7 +1258,7 @@ const PrayerJournalWalkthroughScreen: React.FC<Props> = ({ route, navigation }) 
   const prayerUserId = user?.id || 'local';
   const queryClient = useQueryClient();
   const { selectedDate: selectedDateStr, initialPrayerType, showDescription, editingPrayerId, subtaskId, stepId, playbookId, playbookTitle, playbookStatus, actionStepNumber, actionStepTitle, stepBody, stepExample, fromPlaybook, fromNotificationAnsweredCheck } = route.params || {};
-  const selectedDate = selectedDateStr ? new Date(selectedDateStr) : new Date();
+  const selectedDate = selectedDateStr ? fromLocalDateString(selectedDateStr) : new Date();
   const dateContext = getDateContext(selectedDate);
 
   // Skip intro/description steps when coming from PlaybookWalkthroughScreen

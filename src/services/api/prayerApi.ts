@@ -47,7 +47,7 @@ export interface PrayerApiEntry {
   is_prayed?: boolean;
 }
 
-const toApiFormat = (prayer: LocalPrayerEntry): PrayerApiEntry => ({
+export const toApiFormat = (prayer: LocalPrayerEntry): PrayerApiEntry => ({
   ...prayer,
   user_id: prayer.linked_account_id || prayer.user_id || '',
   type:

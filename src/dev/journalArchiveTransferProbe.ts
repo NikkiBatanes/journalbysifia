@@ -9,8 +9,8 @@ import {openRestoreSession} from './journalRestoreDatabase';
 const key = 'journal_local:todo:2026-11-19:fixture';
 const indexKey = 'journal_local_index:todo:2026-11-19';
 
-export async function applyTransferredFixture(session: Awaited<ReturnType<typeof openRestoreSession>>) {
-  const {manifest, containerByteLength, photo} = JSON.parse(await archive.importSyntheticTransfer());
+export async function applyTransferredFixture(session: Awaited<ReturnType<typeof openRestoreSession>>, authenticatedDocument?: string) {
+  const {manifest, containerByteLength, photo} = JSON.parse(authenticatedDocument ?? await archive.importSyntheticTransfer());
   // The native method returns only after authenticating a single final frame
   // and matching the exact synthetic manifest shape with its per-export token.
   const result = preflightJournalBackupArchiveRestore(manifest, {
@@ -46,7 +46,7 @@ export async function applyTransferredFixture(session: Awaited<ReturnType<typeof
   return {content: entry.content, photoUri};
 }
 
-export async function restoreTransferredFixture() {
+export async function restoreTransferredFixture(authenticatedDocument?: string) {
   const options = {
     name: `transfer-fixture-${uuid()}.sqlite`,
     encryptionKey: generateSpikeEncryptionKey(),
@@ -55,7 +55,7 @@ export async function restoreTransferredFixture() {
   let expected: Awaited<ReturnType<typeof applyTransferredFixture>> | undefined;
   try {
     const session = await openRestoreSession(db);
-    expected = await applyTransferredFixture(session);
+    expected = await applyTransferredFixture(session, authenticatedDocument);
   } finally {
     if (expected) {
       db.close();

@@ -43,7 +43,9 @@ const toLocalImage = (response: any, fallbackPrefix: string): LocalImage | null 
 };
 
 // Bare React Native: use react-native-image-picker only
-export async function pickImageLocal(): Promise<LocalImage | null> {
+type PhotoOptions = Pick<import('react-native-image-picker').ImageLibraryOptions, 'maxWidth' | 'maxHeight' | 'assetRepresentationMode'>;
+
+export async function pickImageLocal(photoOptions: PhotoOptions = {}): Promise<LocalImage | null> {
   const launch = loadImagePickerLaunch('launchImageLibrary');
 
   // Prefer promise-based API (RN Image Picker v3+)
@@ -52,37 +54,39 @@ export async function pickImageLocal(): Promise<LocalImage | null> {
     quality: 0.9,
     selectionLimit: 1,
     includeBase64: false,
+    ...photoOptions,
   } as any;
 
   return toLocalImage(await launch(options), 'avatar');
 }
 
-export async function captureImageWithCamera(): Promise<LocalImage | null> {
+export async function captureImageWithCamera(photoOptions: PhotoOptions = {}): Promise<LocalImage | null> {
   const launch = loadImagePickerLaunch('launchCamera');
 
   const options = {
     mediaType: 'photo',
     quality: 0.9,
     includeBase64: false,
+    ...photoOptions,
   } as any;
 
   return toLocalImage(await launch(options), 'capture');
 }
 
-export async function pickImageFromSource(source: LocalImageSource): Promise<LocalImage | null> {
+export async function pickImageFromSource(source: LocalImageSource, photoOptions: PhotoOptions = {}): Promise<LocalImage | null> {
   if (source === 'camera') {
     try {
-      return await captureImageWithCamera();
+      return await captureImageWithCamera(photoOptions);
     } catch (error) {
       // Camera is unavailable on simulators; fall back to the library.
       if ((error as {code?: string})?.code === 'camera_unavailable') {
-        return pickImageLocal();
+        return pickImageLocal(photoOptions);
       }
       throw error;
     }
   }
   if (source === 'library') {
-    return pickImageLocal();
+    return pickImageLocal(photoOptions);
   }
   return null;
 }

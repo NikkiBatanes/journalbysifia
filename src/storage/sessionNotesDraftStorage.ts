@@ -49,7 +49,7 @@ export const sessionNotesDraftKey = (
     ? `${PREFIX}:${selectedDate}:record:${reflectionId}`
     : `${PREFIX}:${selectedDate}:new:${sessionNoteType}`;
 
-const isSessionNotesDraft = (value: unknown): value is SessionNotesDraft => {
+export const isSessionNotesDraft = (value: unknown): value is SessionNotesDraft => {
   if (!value || typeof value !== 'object') {
     return false;
   }

@@ -36,12 +36,12 @@ export function JournalBackupEntryReview({groups}: {groups: Record<ReviewGroup, 
   }
   return <View style={styles.review}>
     <Text accessibilityRole="header" style={[text, styles.bold]}>Restore review</Text>
-    <Text style={text}>Compare journal entries, reflections and prayers. This preview makes no changes.</Text>
+    <Text style={text}>Compare journal entries, reflections, prayers, prayer, guided reflection and Session Note drafts, Bible studies, routine drafts, routine progress and Reviews. This preview makes no changes.</Text>
     {category ? <>
       <Text accessibilityRole="header" style={[text, styles.bold]}>{category.label}</Text>
       <Text style={text}>{category.explanation}</Text>
       <Text accessibilityLiveRegion="polite" style={text}>Entries {page * pageSize + 1}–{Math.min((page + 1) * pageSize, items.length)} of {items.length}</Text>
-      {items.slice(page * pageSize, (page + 1) * pageSize).map(item => <View key={item.id}
+      {items.slice(page * pageSize, (page + 1) * pageSize).map(item => <View key={JSON.stringify([item.backup?.kind ?? item.device[0]?.kind, item.id])}
         style={[styles.row, {borderColor: colors.borderLight}]}>
         {!!item.reason && <Text style={[text, styles.bold]}>{item.reason}</Text>}
         {item.backup && version('Backup', item.backup)}
