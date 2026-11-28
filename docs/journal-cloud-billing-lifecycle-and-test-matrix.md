@@ -62,9 +62,15 @@ completed monthly cycles, with the sandbox source inactive and the production
 fixture closed. Use **Restore annual sandbox purchase** to check the existing
 order without opening checkout again. Count annual restore as passed when the
 signed-in QA account receives an active annual sandbox receipt from its store.
-Track the annual event in Step 38 separately. On the Duo, Apple presented the
-annual confirmation sheet. That screen alone establishes that the product is
-available to select.
+The Pixel's subsequent restore returned no active annual plan, and the Play
+subscription management page could not find the subscription. Track the
+annual receipt and Step 38 event separately on the retry.
+
+On the Duo, Apple confirmed the annual sandbox order. Step 39 recorded
+a monthly product change followed by an active renewal for
+`app.journal.sifia.cloud.annual`. The sandbox source was active and the
+production fixture stayed closed. Journal's billing service restored the
+active annual App Store sandbox entitlement on the same signed-in account.
 
 Checkout and restore keep the store identity tied to the Journal account
 that started the operation. Automated tests cover switching accounts while
