@@ -2,6 +2,7 @@ import {createClient} from 'https://esm.sh/@supabase/supabase-js@2';
 
 import {
   decideJournalCloudWebhook,
+  ordinaryExpiryCandidate,
   parseRevenueCatWebhookPayload,
   sha256Hex,
   verifyRevenueCatWebhookRequest,
@@ -98,6 +99,7 @@ export const handleRevenueCatJournalCloudWebhook = async (
         customerId: decision.ownerUserId,
         apiKey: revenueCatApiKey,
         environment: expectedEnvironment,
+        expiryCandidate: ordinaryExpiryCandidate(payload.event),
       });
       authoritativeActive = state.active;
       authoritativeExpiresAt = toIsoTimestamp(state.expiresAtMs);
@@ -119,7 +121,7 @@ export const handleRevenueCatJournalCloudWebhook = async (
     p_payload_sha256: payloadHash,
     p_event_type: decision.eventType,
     p_disposition: decision.disposition,
-    p_reason: decision.reason,
+    p_reason: authoritativeActive === false && authoritativeExpiresAt !== null ? 'verified_ordinary_expiry' : decision.reason,
     p_environment: storageEnvironment,
     p_owner_user_id: decision.ownerUserId,
     p_external_customer_id: decision.ownerUserId,

@@ -178,11 +178,11 @@ grants cloud access. The durable access states remain `none`, `active`, `grace`,
 | Provider/webhook temporarily unavailable | last verified state, bounded by server dates | Based on last verified dates | Yes if previously authorized | Fail closed for new paid access, fail safe to local outbox, reconcile later |
 | Account deleted | separate deletion workflow | No | No after verified deletion request | Revoke sessions, remove mapping, delete vault under disclosed retention policy |
 
-Recommended policy for product/legal review: after expiry or refund, offer 90
-days of read/export-only recovery, then delete primary encrypted cloud objects;
-expire disaster-recovery copies within 30 additional days (120 days total from
-expiry/refund). This is not approved policy yet. The app's privacy notice and
-paywall must state the final periods before launch.
+Approved for ordinary subscription expiry on 2026-11-28. A subscriber can restore or export existing Journal Cloud backups for 90 days from the verified end of service. Turning off renewal leaves access available through the paid period. Store-authorized billing grace also keeps service active until grace ends. Once service ends, new cloud uploads stop. Journal on the device, manual backup and free compatible siFia sync continue.
+
+Show the exact recovery deadline and send reminders before it, including by email. Renewal during recovery resumes the same vault. At the deadline the expired cloud backups become eligible for deletion. Refunds, security holds, explicit account deletion and the timetable for erasing disaster-recovery copies require separate handling. The proposed additional 30 days for disaster-recovery copies is pending operational review. Publish the final terms before enabling sales.
+
+The source record may lose its current expiry when RevenueCat reports inactive. Step 33 preserves the last end date observed while the production subscription gave access. A delayed notification must never extend the recovery window. This historical date alone cannot distinguish ordinary expiry from revocation. Before granting restore, verify the reason service ended, check the trusted device or recovery proof, and bind the download to the verified object. An already inactive source with missing history requires authoritative evidence. Never substitute the time the webhook arrived.
 
 ## Event processing rules
 

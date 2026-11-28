@@ -289,6 +289,23 @@ export const decideJournalCloudWebhook = (
   return {...base, disposition: 'reconcile', reason: 'journal_cloud_event'};
 };
 
+// Only an authenticated EXPIRATION event can supply a candidate date. The
+// handler corroborates it with the corresponding store's subscription state.
+export const ordinaryExpiryCandidate = (event: RevenueCatWebhookEvent) => {
+  if (
+    event.type !== 'EXPIRATION' ||
+    typeof event.expiration_reason !== 'string' ||
+    !['UNSUBSCRIBE', 'COMMITMENT_UNSUBSCRIBE', 'PRICE_INCREASE', 'BILLING_ERROR'].includes(event.expiration_reason) ||
+    typeof event.expiration_at_ms !== 'number' || !Number.isSafeInteger(event.expiration_at_ms) ||
+    event.expiration_at_ms <= 0 || typeof event.event_timestamp_ms !== 'number' ||
+    !Number.isSafeInteger(event.event_timestamp_ms) || event.expiration_at_ms > event.event_timestamp_ms
+  ) {
+    return null;
+  }
+  const store = event.store === 'PLAY_STORE' ? 'play_store' : event.store === 'APP_STORE' ? 'app_store' : null;
+  return store ? {store, endsAtMs: event.expiration_at_ms} : null;
+};
+
 export const sha256Hex = async (
   rawBody: string,
   cryptoProvider: Crypto = globalThis.crypto,

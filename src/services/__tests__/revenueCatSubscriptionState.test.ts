@@ -90,3 +90,26 @@ describe('RevenueCat authoritative subscription reconciliation', () => {
     })).rejects.toThrow('unsafe pagination URL');
   });
 });
+
+describe('ordinary expiry evidence', () => {
+  const endsAtMs = 1_800_000_000_000;
+  const ended = subscription({gives_access: false, status: 'expired', store: 'play_store', ends_at: endsAtMs});
+  const read = (items: unknown[]) => fetchJournalCloudSubscriptionState({
+    projectId: 'project', customerId: 'synthetic', apiKey: 'synthetic', environment: 'PRODUCTION',
+    expiryCandidate: {store: 'play_store', endsAtMs},
+    fetchImpl: jest.fn(async () => response({items})) as unknown as typeof fetch,
+  });
+  it('records the matching expired period without enabling uploads', async () => {
+    await expect(read([ended])).resolves.toEqual({active: false, expiresAtMs: endsAtMs});
+  });
+  it.each([
+    {store: 'app_store'}, {status: 'paused'}, {status: 'in_billing_retry'},
+    {ends_at: endsAtMs - 1}, {environment: 'sandbox'}, {entitlements: {items: []}},
+  ])('requires matching provider evidence %o', async different => {
+    await expect(read([{...ended, ...different}])).resolves.toEqual({active: false, expiresAtMs: null});
+  });
+  it('honors another active subscription even with an unknown end', async () => {
+    await expect(read([ended, subscription({ends_at: null, current_period_ends_at: null})]))
+      .resolves.toEqual({active: true, expiresAtMs: null});
+  });
+});

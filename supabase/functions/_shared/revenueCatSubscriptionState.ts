@@ -7,6 +7,8 @@ interface RevenueCatEntitlementReference {
 interface RevenueCatSubscription {
   id?: unknown;
   gives_access?: unknown;
+  store?: unknown;
+  status?: unknown;
   environment?: unknown;
   current_period_ends_at?: unknown;
   ends_at?: unknown;
@@ -55,6 +57,7 @@ export const fetchJournalCloudSubscriptionState = async (input: {
   fetchImpl?: typeof fetch;
   apiOrigin?: string;
   maxPages?: number;
+  expiryCandidate?: {store: string; endsAtMs: number} | null;
 }): Promise<JournalCloudSubscriptionState> => {
   const projectId = input.projectId.trim();
   const customerId = input.customerId.trim();
@@ -75,6 +78,7 @@ export const fetchJournalCloudSubscriptionState = async (input: {
   const fetchImpl = input.fetchImpl ?? fetch;
   const maxPages = input.maxPages ?? 20;
   const visited = new Set<string>();
+  let verifiedInactiveEnd: number | null = null;
   const matchingExpirations: Array<number | null> = [];
 
   for (let page = 0; page < maxPages; page += 1) {
@@ -106,19 +110,21 @@ export const fetchJournalCloudSubscriptionState = async (input: {
 
     for (const rawItem of body.items) {
       const subscription = rawItem as RevenueCatSubscription;
-      if (
-        subscription?.gives_access === true &&
-        subscription.environment === environment &&
-        hasJournalCloudEntitlement(subscription)
-      ) {
+      if (subscription?.environment !== environment || !hasJournalCloudEntitlement(subscription)) continue;
+      if (subscription.gives_access === true) {
         matchingExpirations.push(readExpiration(subscription));
+      } else if (input.expiryCandidate && subscription.gives_access === false &&
+          subscription.status === 'expired' && subscription.store === input.expiryCandidate.store &&
+          subscription.ends_at === input.expiryCandidate.endsAtMs) {
+        verifiedInactiveEnd = input.expiryCandidate.endsAtMs;
       }
     }
 
     if (body.next_page === null || body.next_page === undefined || body.next_page === '') {
       const finiteExpirations = matchingExpirations.filter((value): value is number => value !== null);
+      if (!matchingExpirations.length) return {active: false, expiresAtMs: verifiedInactiveEnd};
       return {
-        active: matchingExpirations.length > 0,
+        active: true,
         expiresAtMs: finiteExpirations.length > 0 ? Math.max(...finiteExpirations) : null,
       };
     }

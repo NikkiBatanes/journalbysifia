@@ -2,6 +2,7 @@ import {webcrypto} from 'node:crypto';
 
 import {
   decideJournalCloudWebhook,
+  ordinaryExpiryCandidate,
   parseRevenueCatWebhookPayload,
   sha256Hex,
   verifyRevenueCatWebhookRequest,
@@ -190,5 +191,20 @@ describe('RevenueCat Journal Cloud webhook decisions', () => {
       expect(decideJournalCloudWebhook(makePayload({type}), 'PRODUCTION'))
         .toMatchObject({disposition: 'reconcile', reason: 'journal_cloud_event'});
     }
+  });
+});
+
+describe('ordinary end-of-service notifications', () => {
+  const event = makePayload({type: 'EXPIRATION', expiration_reason: 'UNSUBSCRIBE',
+    store: 'APP_STORE', expiration_at_ms: nowMs - 100}).event;
+  it('uses the store period end even when the notification arrives later', () => {
+    expect(ordinaryExpiryCandidate(event)).toEqual({store: 'app_store', endsAtMs: nowMs - 100});
+  });
+  it.each([
+    {type: 'CANCELLATION'}, {type: 'BILLING_ISSUE'}, {expiration_reason: 'CUSTOMER_SUPPORT'},
+    {expiration_reason: 'DEVELOPER_INITIATED'}, {expiration_reason: 'UNKNOWN'},
+    {expiration_reason: undefined}, {expiration_at_ms: nowMs + 1}, {store: 'TEST_STORE'},
+  ])('ignores ambiguous or inapplicable evidence %o', overrides => {
+    expect(ordinaryExpiryCandidate({...event, ...overrides})).toBeNull();
   });
 });
