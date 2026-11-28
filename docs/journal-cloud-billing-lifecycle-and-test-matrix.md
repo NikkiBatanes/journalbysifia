@@ -86,6 +86,16 @@ free compatible-record sync remains available to every signed-in account, while
 only Journal-owned documents, extensions, media, and recovery snapshots require
 the optional Journal Cloud entitlement.
 
+## Testing checkout from Account & Data
+
+The internal test build opens the normal **More → Account & Data → Get Journal Cloud** screen for the confirmed iOS or Android practice account used in Steps 39 and 38 respectively. The build reads `JOURNAL_CLOUD_STORE_TEST=true` from a private mobile environment file. A build with the setting absent or false shows the preview for everyone. The test account must also match the current RevenueCat billing identity before either button opens the store.
+
+1. For an internal build, copy the public mobile configuration from `.env.mobile` into the ignored `.env.mobile.store-test` file and set `JOURNAL_CLOUD_STORE_TEST=true` in that copy. Pass `ENVFILE=.env.mobile.store-test` to the Play Release bundle build or the Xcode archive command. Use the default mobile configuration when building for public distribution.
+2. Install the build from TestFlight or the Google Play internal testing track. On Google Play, select the license tester's store account. Sign in to Journal with that platform's verified QA account.
+3. Open **More → Account & Data → Get Journal Cloud**. Select the plan and tap **Continue**. Confirm only if the Apple sheet shows Sandbox or Play offers a test payment method. Record the result shown in Journal.
+4. Reopen the same screen and tap **Restore purchases**. An active test purchase should display **Sandbox subscription restored**. If the previous test period has already ended, an inactive result is expected. Store feedback alone grants no vault access.
+5. In the manual Supabase SQL Editor, use Step 38 for Pixel or Step 39 for iPhone to corroborate a new checkout event and the closed production fixture. A restore of an existing purchase can return its current status without generating a new purchase event.
+
 ## Recommended billing path
 
 Use Apple In-App Purchase and Google Play Billing for purchases made inside the

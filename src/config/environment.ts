@@ -30,6 +30,8 @@ export const ENV = {
   REVENUECAT_JOURNAL_CLOUD_ENTITLEMENT:
     Config.REVENUECAT_JOURNAL_CLOUD_ENTITLEMENT || 'journal_cloud',
 
+  JOURNAL_CLOUD_STORE_TEST: Config.JOURNAL_CLOUD_STORE_TEST === 'true',
+
   // App Configuration
   APP_ENV: Config.APP_ENV || 'production',
   API_BASE_URL: Config.API_BASE_URL || 'https://api.sifia.app',

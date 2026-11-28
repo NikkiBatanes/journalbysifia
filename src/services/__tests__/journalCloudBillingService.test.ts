@@ -157,6 +157,7 @@ describe('JournalCloudBillingCoordinator', () => {
       entitlementIdentifier: 'journal_cloud',
       expirationDate: '2027-01-01T00:00:00Z',
       willRenew: true,
+      sandboxStore: null,
     });
   });
 
@@ -199,6 +200,7 @@ describe('JournalCloudBillingCoordinator', () => {
     await expect(coordinator.restorePurchases()).resolves.toMatchObject({
       active: false,
       willRenew: false,
+      sandboxStore: null,
     });
   });
 
@@ -265,6 +267,7 @@ describe('JournalCloudBillingCoordinator', () => {
         entitlementIdentifier: 'journal_cloud',
         expirationDate: '2027-01-01T00:00:00Z',
         willRenew: true,
+        sandboxStore: null,
       },
       serverConfirmationRequired: true,
     });
@@ -290,6 +293,13 @@ describe('JournalCloudBillingCoordinator', () => {
 });
 
 describe('Journal Cloud entitlement helpers', () => {
+  it('reports the issuing store only for an active sandbox receipt', () => {
+    for (const isSandbox of [true, false]) {
+      const info = {entitlements: {active: {journal_cloud: {isSandbox, store: 'PLAY_STORE'}}}} as unknown as CustomerInfo;
+      expect(toJournalCloudEntitlementSnapshot(info).sandboxStore).toBe(isSandbox ? 'PLAY_STORE' : null);
+    }
+  });
+
   it('treats only the named active entitlement as active', () => {
     expect(hasActiveJournalCloudEntitlement(customerInfo(true))).toBe(true);
     expect(hasActiveJournalCloudEntitlement(customerInfo(false))).toBe(false);
@@ -298,6 +308,7 @@ describe('Journal Cloud entitlement helpers', () => {
       entitlementIdentifier: 'journal_cloud',
       expirationDate: null,
       willRenew: false,
+      sandboxStore: null,
     });
   });
 });

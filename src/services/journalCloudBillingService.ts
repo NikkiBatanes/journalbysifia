@@ -52,6 +52,7 @@ export interface JournalCloudEntitlementSnapshot {
   entitlementIdentifier: string;
   expirationDate: string | null;
   willRenew: boolean;
+  sandboxStore: string | null;
 }
 
 export interface JournalCloudOfferingPackageSnapshot {
@@ -130,6 +131,7 @@ export const toJournalCloudEntitlementSnapshot = (
     entitlementIdentifier,
     expirationDate: entitlement?.expirationDate ?? null,
     willRenew: entitlement?.willRenew ?? false,
+    sandboxStore: entitlement?.isSandbox ? entitlement.store : null,
   };
 };
 

@@ -10,7 +10,7 @@
             ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
             <ActionContent
                title = "Set Mobile Env"
-               scriptText = "echo &quot;.env.mobile&quot; &gt; /tmp/envfile">
+               scriptText = "echo &quot;${ENVFILE:-.env.mobile}&quot; &gt; /tmp/envfile">
             </ActionContent>
          </ExecutionAction>
       </PreActions>
@@ -87,7 +87,7 @@
             ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
             <ActionContent
                title = "Set Mobile Env"
-               scriptText = "echo &quot;.env.mobile&quot; &gt; /tmp/envfile">
+               scriptText = "echo &quot;${ENVFILE:-.env.mobile}&quot; &gt; /tmp/envfile">
             </ActionContent>
          </ExecutionAction>
       </PreActions>

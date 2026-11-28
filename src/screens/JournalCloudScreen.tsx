@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -15,6 +15,7 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 
 import HeaderBackButton from '../components/common/HeaderBackButton';
 import ThemedText from '../components/common/ThemedText';
+import {ENV} from '../config/environment';
 import {useAuth} from '../context/IndustryStandardAuthContext';
 import {
   journalCloudBillingService,
@@ -40,9 +41,19 @@ type CatalogIssue =
   | null;
 
 const JournalCloudScreen: React.FC = () => {
+  const {user} = useAuth();
+  const expectedEmail = Platform.select({
+    ios: 'journal-first-device-qa-26@example.org',
+    android: 'journal-first-android-qa-31@example.org',
+  });
+  const testerId = ENV.JOURNAL_CLOUD_STORE_TEST && expectedEmail &&
+    user?.email_confirmed_at && user.email === expectedEmail ? user.id : null;
+  return <JournalCloudPlans key={user?.id ?? 'guest'} testerId={testerId} signedIn={Boolean(user)} />;
+};
+
+function JournalCloudPlans({testerId, signedIn}: {testerId: string | null; signedIn: boolean}) {
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
-  const {user} = useAuth();
   const storeName = Platform.OS === 'android' ? 'Google Play' : 'App Store';
   const [plans, setPlans] = useState<JournalCloudPlanSnapshot[]>([]);
   const [loading, setLoading] = useState(true);
@@ -50,6 +61,49 @@ const JournalCloudScreen: React.FC = () => {
   const [selectedBillingPeriod, setSelectedBillingPeriod] = useState<
     'monthly' | 'annual'
   >('annual');
+
+  const locked = useRef(false);
+  const mounted = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [storeMessage, setStoreMessage] = useState('');
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  async function checkout(action: 'purchase' | 'restore') {
+    if (!testerId || locked.current) return;
+    if (journalCloudBillingService.getAuthenticatedUserId() !== testerId) {
+      setStoreMessage('Your store account is connecting. Try again in a moment.');
+      return;
+    }
+    locked.current = true;
+    setBusy(true);
+    setStoreMessage('');
+    try {
+      const receipt = action === 'purchase'
+        ? (await journalCloudBillingService.purchasePlan(selectedBillingPeriod)).clientEntitlement
+        : await journalCloudBillingService.restorePurchases();
+      if (!mounted.current || journalCloudBillingService.getAuthenticatedUserId() !== testerId) return;
+      if (!receipt.active) {
+        setStoreMessage('The store returned no active Journal Cloud subscription for this account.');
+      } else if (receipt.sandboxStore !== (Platform.OS === 'android' ? 'PLAY_STORE' : 'APP_STORE')) {
+        setStoreMessage('This store did not return a matching sandbox receipt.');
+      } else {
+        setStoreMessage(action === 'restore' ? 'Sandbox subscription restored.' : 'Sandbox purchase confirmed.');
+      }
+    } catch (error) {
+      if (mounted.current && journalCloudBillingService.getAuthenticatedUserId() === testerId) {
+        const cancelled = error && typeof error === 'object' && 'userCancelled' in error && error.userCancelled === true;
+        setStoreMessage(cancelled
+          ? 'Checkout closed. If the store confirmed payment, tap Restore purchases.'
+          : 'The store could not confirm your subscription. Try Restore purchases.');
+      }
+    } finally {
+      locked.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
 
   const loadPlans = useCallback(async () => {
     setLoading(true);
@@ -235,7 +289,8 @@ const JournalCloudScreen: React.FC = () => {
                 <TouchableOpacity
                   key={plan.productIdentifier}
                   accessibilityRole="radio"
-                  accessibilityState={{selected}}
+                  disabled={busy}
+                  accessibilityState={{selected, disabled: busy}}
                   accessibilityLabel={`${annual ? 'Annual' : 'Monthly'} plan, ${
                     plan.localizedPrice
                   }`}
@@ -292,22 +347,18 @@ const JournalCloudScreen: React.FC = () => {
         )}
 
         {selectedPlan && (
-          <View
+          <TouchableOpacity
+            disabled={!testerId || busy}
             accessibilityRole="button"
-            accessibilityState={{disabled: true}}
-            accessibilityLabel={`Continue with ${selectedBillingPeriod}, not yet available`}
-            style={[styles.primaryButton, styles.disabledButton]}>
-            <Ionicons
-              name="lock-closed-outline"
-              size={17}
-              color={Colors.textGray}
-            />
-            <ThemedText weight="semiBold" style={styles.disabledButtonText}>
-              Continue with{' '}
-              {selectedBillingPeriod === 'annual' ? 'Annual' : 'Monthly'} ·
-              Coming soon
+            accessibilityState={{disabled: !testerId || busy, busy}}
+            accessibilityLabel={`Continue with ${selectedBillingPeriod}${testerId ? '' : ', not yet available'}`}
+            onPress={() => checkout('purchase')}
+            style={[styles.primaryButton, (!testerId || busy) && styles.disabledButton]}>
+            <ThemedText weight="semiBold" style={testerId && !busy ? styles.primaryButtonText : styles.disabledButtonText}>
+              Continue with {selectedBillingPeriod === 'annual' ? 'Annual' : 'Monthly'}
+              {testerId ? '' : ' · Coming soon'}
             </ThemedText>
-          </View>
+          </TouchableOpacity>
         )}
 
         <View style={styles.accountExplanation}>
@@ -320,12 +371,12 @@ const JournalCloudScreen: React.FC = () => {
             <ThemedText
               weight="semiBold"
               style={styles.accountExplanationTitle}>
-              {user
+              {signedIn
                 ? 'Your Journal account'
                 : 'An account for your backups'}
             </ThemedText>
             <ThemedText style={styles.accountExplanationText}>
-              {user
+              {testerId ? 'Confirm only a Sandbox purchase or a Google Play test payment method in the store sheet.' : signedIn
                 ? 'When subscriptions open, your backups will belong to the account you’re signed in to.'
                 : 'When subscriptions open, you can create an account here. Already use siFia? Sign in with that account.'}
             </ThemedText>
@@ -333,20 +384,27 @@ const JournalCloudScreen: React.FC = () => {
         </View>
 
         <ThemedText style={styles.purchaseNotice}>
-          This is a preview of Journal Cloud plans. Checkout and cloud backup
-          will be available at launch.
+          {testerId ? 'Internal store test. Sandbox purchases leave production cloud access closed.'
+            : 'This is a preview of Journal Cloud plans. Checkout and cloud backup will be available at launch.'}
         </ThemedText>
 
         <TouchableOpacity
-          disabled
+          disabled={!testerId || busy}
+          onPress={() => checkout('restore')}
           accessibilityRole="button"
-          accessibilityState={{disabled: true}}
-          accessibilityLabel="Restore purchases, not yet available"
+          accessibilityState={{disabled: !testerId || busy, busy}}
+          accessibilityLabel={testerId ? 'Restore purchases' : 'Restore purchases, not yet available'}
           style={styles.restoreButton}>
           <ThemedText weight="semiBold" style={styles.restoreText}>
-            Restore purchases · Not yet available
+            Restore purchases{testerId ? '' : ' · Not yet available'}
           </ThemedText>
         </TouchableOpacity>
+
+        {testerId && (busy || storeMessage) ? (
+          <ThemedText accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.purchaseNotice}>
+            {busy ? 'Waiting for the store…' : storeMessage}
+          </ThemedText>
+        ) : null}
 
         <View style={styles.legalRow}>
           <TouchableOpacity
@@ -364,7 +422,7 @@ const JournalCloudScreen: React.FC = () => {
       </ScrollView>
     </SafeAreaView>
   );
-};
+}
 
 const styles = StyleSheet.create({
   safeArea: {flex: 1, backgroundColor: Colors.lightBackground},
