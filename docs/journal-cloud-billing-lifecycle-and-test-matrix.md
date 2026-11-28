@@ -65,7 +65,9 @@ The Pixel's subsequent restore returned no active annual plan, and the Play
 subscription management page could not find the subscription. Track the
 annual receipt and Step 38 event separately on the retry. On the second
 no-charge annual checkout, Play confirmed payment and Journal displayed its
-active annual sandbox restore confirmation for the same account.
+active annual sandbox restore confirmation for the same account. Step 38
+then showed an active initial purchase of `journal_cloud:annual`, an active
+sandbox source, and a closed production fixture.
 
 On the Duo, Apple confirmed the annual sandbox order. Step 39 recorded
 a monthly product change followed by an active renewal for

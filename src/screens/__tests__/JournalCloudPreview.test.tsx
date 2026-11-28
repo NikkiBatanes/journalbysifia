@@ -4,7 +4,8 @@ import JournalCloudScreen from '../JournalCloudScreen';
 
 jest.mock('../../components/common/ThemedText', () => require('react-native').Text);
 jest.mock('@react-navigation/native', () => ({useNavigation: () => ({goBack: jest.fn()})}));
-jest.mock('../../context/IndustryStandardAuthContext', () => ({useAuth: () => ({user: null})}));
+const mockAuth = jest.fn((): {user: {id: string} | null} => ({user: null}));
+jest.mock('../../context/IndustryStandardAuthContext', () => ({useAuth: () => mockAuth()}));
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaView: require('react-native').View,
   useSafeAreaInsets: () => ({top: 0, bottom: 0, left: 0, right: 0}),
@@ -26,4 +27,18 @@ it('shows optional cloud plans to a signed-out journal owner and keeps preview c
   fireEvent.press(page.getByLabelText(/Monthly plan/));
   expect(page.getByLabelText('Continue with monthly, not yet available')).toBeDisabled();
   expect(page.getByLabelText('Restore purchases, not yet available')).toBeDisabled();
+});
+
+it('keeps checkout and restore in preview for a signed-in Journal account', async () => {
+  mockAuth.mockReturnValue({user: {id: 'preview-test'}});
+  try {
+    const page = render(<JournalCloudScreen />);
+    expect(await page.findByLabelText('Continue with annual, not yet available')).toBeDisabled();
+    expect(page.getByText('Your Journal account')).toBeTruthy();
+    fireEvent.press(page.getByLabelText(/Monthly plan/));
+    expect(page.getByLabelText('Continue with monthly, not yet available')).toBeDisabled();
+    expect(page.getByLabelText('Restore purchases, not yet available')).toBeDisabled();
+  } finally {
+    mockAuth.mockReturnValue({user: null});
+  }
 });
