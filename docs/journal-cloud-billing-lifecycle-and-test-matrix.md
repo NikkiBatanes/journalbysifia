@@ -19,7 +19,14 @@ source and the closed production fixture from Step 37. The final Step 38 check f
 renewals with active access at processing, followed by cancellation and
 expiration. Both final events recorded inactive access at processing. The
 sandbox source was inactive and the QA account’s production fixture was still
-closed. Google Play purchase restoration and Apple sandbox testing remain open. [Pixel sandbox purchase check](manual-sql/journal-cloud-upload/38-check-pixel-sandbox-purchase.sql)
+closed. [Pixel sandbox purchase check](manual-sql/journal-cloud-upload/38-check-pixel-sandbox-purchase.sql)
+
+On the same day, Apple confirmed a sandbox monthly purchase on the physical
+iPhone Duo. RevenueCat returned an active `journal_cloud` entitlement for
+`app.journal.sifia.cloud.monthly` with store `APP_STORE` and sandbox set to true.
+The billing identity matched the confirmed iPhone QA login. The Apple webhook
+and server entitlement still require manual verification. Live purchase
+restoration remains open. [iPhone sandbox purchase check](manual-sql/journal-cloud-upload/39-check-iphone-sandbox-purchase.sql)
 
 This document implements the product boundary in
 [Journal Cloud entitlement and free-sync boundary](journal-cloud-entitlement-boundary.md):
