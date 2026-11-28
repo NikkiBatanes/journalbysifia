@@ -28,8 +28,14 @@ The billing identity matched the confirmed iPhone QA login. Step 39 showed one
 reconciled sandbox initial purchase, active access at processing, and an active
 sandbox source for that account. Its production test entitlement stayed expired.
 A second Step 39 check confirmed the first monthly renewal, active sandbox
-access at processing, and the same closed production fixture. Apple expiration
-and a same-account store restore still need live verification. [iPhone sandbox purchase check](manual-sql/journal-cloud-upload/39-check-iphone-sandbox-purchase.sql)
+access at processing, and the same closed production fixture. A later Step 39
+result showed a billing issue and expiration with inactive access, followed by
+renewals with active access. Access was still active when the final cancellation
+was processed and inactive at final expiration. The sandbox source ended
+inactive and the QA production entitlement stayed closed. The tester reported
+that Restore sandbox purchase on the Duo returned no active subscription,
+consistent with that final state. Restoring an active subscription on the same
+account still needs a live check. [iPhone sandbox purchase check](manual-sql/journal-cloud-upload/39-check-iphone-sandbox-purchase.sql)
 
 This document implements the product boundary in
 [Journal Cloud entitlement and free-sync boundary](journal-cloud-entitlement-boundary.md):
