@@ -45,8 +45,7 @@ After the optional purchase-authentication screen was dismissed, Journal’s
 checkout callback reported cancellation. A separate Restore sandbox purchase
 returned an active Journal Cloud subscription for that account. This verifies
 active monthly restore on Android. The emulator also showed intermittent
-app-not-responding prompts. Annual purchases and the release checkout
-experience still need verification.
+app-not-responding prompts. The release checkout experience still needs verification.
 
 The development menu includes **Check annual sandbox purchase** on both
 platforms. Use the signed-in QA account with a previous sandbox receipt from
@@ -64,7 +63,9 @@ order without opening checkout again. Count annual restore as passed when the
 signed-in QA account receives an active annual sandbox receipt from its store.
 The Pixel's subsequent restore returned no active annual plan, and the Play
 subscription management page could not find the subscription. Track the
-annual receipt and Step 38 event separately on the retry.
+annual receipt and Step 38 event separately on the retry. On the second
+no-charge annual checkout, Play confirmed payment and Journal displayed its
+active annual sandbox restore confirmation for the same account.
 
 On the Duo, Apple confirmed the annual sandbox order. Step 39 recorded
 a monthly product change followed by an active renewal for
