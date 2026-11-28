@@ -67,6 +67,33 @@ describe('RevenueCat authoritative subscription reconciliation', () => {
     expect(secondPageUrl.searchParams.get('environment')).toBe('production');
   });
 
+  it('discards a partial lookup when the shared deadline expires on a later page', async () => {
+    const controller = new AbortController();
+    const deadline = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const fetchImpl = jest.fn()
+      .mockResolvedValueOnce(response({
+        items: [subscription()],
+        next_page: '/v2/projects/project/customers/synthetic/subscriptions?starting_after=sub1',
+      }))
+      .mockImplementationOnce(async (_url: URL, init: RequestInit) => {
+        controller.abort();
+        init.signal?.throwIfAborted();
+        return response({items: []});
+      });
+
+    try {
+      await expect(fetchJournalCloudSubscriptionState({
+        projectId: 'project', customerId: 'synthetic', apiKey: 'synthetic', environment: 'PRODUCTION',
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })).rejects.toMatchObject({name: 'AbortError'});
+      expect(deadline).toHaveBeenCalledTimes(1);
+      expect(deadline).toHaveBeenCalledWith(10_000);
+      for (const [, init] of fetchImpl.mock.calls) expect(init.signal).toBe(controller.signal);
+    } finally {
+      deadline.mockRestore();
+    }
+  });
+
   it('rejects provider failures and unsafe pagination URLs without inventing entitlement state', async () => {
     const denied = jest.fn(async () => response({error: 'denied'}, 403));
     await expect(fetchJournalCloudSubscriptionState({

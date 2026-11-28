@@ -77,6 +77,9 @@ export const fetchJournalCloudSubscriptionState = async (input: {
 
   const fetchImpl = input.fetchImpl ?? fetch;
   const maxPages = input.maxPages ?? 20;
+  // Share one deadline across every page and its response body. A timeout
+  // reaches the webhook retry path before any entitlement is written.
+  const signal = AbortSignal.timeout(10_000);
   const visited = new Set<string>();
   let verifiedInactiveEnd: number | null = null;
   const matchingExpirations: Array<number | null> = [];
@@ -89,6 +92,7 @@ export const fetchJournalCloudSubscriptionState = async (input: {
 
     const response = await fetchImpl(nextUrl, {
       method: 'GET',
+      signal,
       headers: {
         Accept: 'application/json',
         Authorization: `Bearer ${apiKey}`,
