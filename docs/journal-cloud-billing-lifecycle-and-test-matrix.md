@@ -34,8 +34,11 @@ renewals with active access. Access was still active when the final cancellation
 was processed and inactive at final expiration. The sandbox source ended
 inactive and the QA production entitlement stayed closed. The tester reported
 that Restore sandbox purchase on the Duo returned no active subscription,
-consistent with that final state. Restoring an active subscription on the same
-account still needs a live check. [iPhone sandbox purchase check](manual-sql/journal-cloud-upload/39-check-iphone-sandbox-purchase.sql)
+consistent with that final state. After resubscribing in the Apple sandbox,
+the tester ran the same command on the Duo and reported an active Journal
+Cloud subscription for the same account. Both Apple monthly purchase restore
+outcomes are verified on-device. The corresponding active restore on Google
+Play remains open. [iPhone sandbox purchase check](manual-sql/journal-cloud-upload/39-check-iphone-sandbox-purchase.sql)
 
 This document implements the product boundary in
 [Journal Cloud entitlement and free-sync boundary](journal-cloud-entitlement-boundary.md):
