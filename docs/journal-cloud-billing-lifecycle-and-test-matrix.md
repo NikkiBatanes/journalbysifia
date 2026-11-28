@@ -96,6 +96,8 @@ The internal test build opens the normal **More → Account & Data → Get Journ
 4. Reopen the same screen and tap **Restore purchases**. An active test purchase should display **Sandbox subscription restored**. If the previous test period has already ended, an inactive result is expected. Store feedback alone grants no vault access.
 5. In the manual Supabase SQL Editor, use Step 38 for Pixel or Step 39 for iPhone to corroborate a new checkout event and the closed production fixture. A restore of an existing purchase can return its current status without generating a new purchase event.
 
+The November 28 local artifacts are Play version 1.0.3 (5) and iOS version 1.0.0 (2). The Play bundle signature and the iOS archive signature were verified, and the archived app and widget both report build 2. The checkout and billing suites passed 37 tests and four related suites passed another 73. Store distribution and a walkthrough from an installed internal build are pending.
+
 ## Recommended billing path
 
 Use Apple In-App Purchase and Google Play Billing for purchases made inside the
