@@ -156,8 +156,8 @@ const JournalCloudScreen: React.FC = () => {
               Journal continues without a subscription
             </ThemedText>
             <ThemedText style={styles.boundaryText}>
-              You can keep writing and saving locally. Journal Cloud is an
-              optional paid service for automatic protection and recovery.
+              Your one-time app purchase includes journaling on this device.
+              Journal Cloud is optional.
             </ThemedText>
           </View>
         </View>
@@ -321,20 +321,20 @@ const JournalCloudScreen: React.FC = () => {
               weight="semiBold"
               style={styles.accountExplanationTitle}>
               {user
-                ? 'Your account is ready for checkout'
-                : 'Account comes at checkout'}
+                ? 'Your Journal account'
+                : 'An account for your backups'}
             </ThemedText>
             <ThemedText style={styles.accountExplanationText}>
               {user
-                ? 'When purchases open, Journal Cloud will be connected to your signed-in account.'
-                : 'When purchases open, Continue will ask you to create an account or sign in. Already use the siFia app? You can use that same account.'}
+                ? 'When subscriptions open, your backups will belong to the account you’re signed in to.'
+                : 'When subscriptions open, you can create an account here. Already use siFia? Sign in with that account.'}
             </ThemedText>
           </View>
         </View>
 
         <ThemedText style={styles.purchaseNotice}>
-          Purchases and cloud uploads are not enabled in this preview. A store
-          receipt alone will never authorize access to private journal data.
+          This is a preview of Journal Cloud plans. Checkout and cloud backup
+          will be available at launch.
         </ThemedText>
 
         <TouchableOpacity

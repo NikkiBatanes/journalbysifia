@@ -31,13 +31,18 @@ async function rehearsalSession(expectedOwner?: string, email = qaEmail) {
   return {token, owner};
 }
 
-export async function restorePracticeMonthlyPurchase(resubscribeOnPlay = false): Promise<string> {
+async function sandboxBillingSession() {
   const {owner} = await rehearsalSession(undefined, firstDeviceQA);
   const {journalCloudBillingService: billing} = require('../services/journalCloudBillingService') as typeof import('../services/journalCloudBillingService');
   const {default: purchases} = require('react-native-purchases') as typeof import('react-native-purchases');
   const matchesOwner = async () =>
     billing.getAuthenticatedUserId() === owner && await purchases.getAppUserID() === owner;
   if (!await matchesOwner()) throw new Error('Sign in with the Journal account used for the test purchase.');
+  return {billing, purchases, matchesOwner};
+}
+
+export async function restorePracticeMonthlyPurchase(resubscribeOnPlay = false): Promise<string> {
+  const {billing, purchases, matchesOwner} = await sandboxBillingSession();
   const receipt = (await purchases.getCustomerInfo()).entitlements.all.journal_cloud;
   const monthly = receipt?.store === 'APP_STORE'
     ? receipt.productIdentifier === 'app.journal.sifia.cloud.monthly'
@@ -59,6 +64,34 @@ export async function restorePracticeMonthlyPurchase(resubscribeOnPlay = false):
   return result.active
     ? 'The store restored the active Journal Cloud subscription for this test account.'
     : 'The store returned no active Journal Cloud subscription for this test account.';
+}
+
+export async function checkPracticeAnnualPurchase(platform: 'ios' | 'android'): Promise<string> {
+  const {billing, purchases, matchesOwner} = await sandboxBillingSession();
+  const expectedStore = platform === 'ios' ? 'APP_STORE' : 'PLAY_STORE';
+  const annual = platform === 'ios' ? 'app.journal.sifia.cloud.annual' : 'journal_cloud:annual';
+  const monthly = platform === 'ios' ? 'app.journal.sifia.cloud.monthly' : 'journal_cloud:monthly';
+  type Receipt = Awaited<ReturnType<typeof purchases.getCustomerInfo>>['entitlements']['all'][string];
+  function sandboxProduct(receipt?: Receipt) {
+    if (!receipt?.isSandbox || receipt.store !== expectedStore) return undefined;
+    return platform === 'ios' ? receipt.productIdentifier : `${receipt.productIdentifier}:${receipt.productPlanIdentifier}`;
+  }
+
+  const previous = (await purchases.getCustomerInfo()).entitlements.all.journal_cloud;
+  const previousProduct = sandboxProduct(previous);
+  if (previousProduct !== annual && previousProduct !== monthly) throw new Error('An existing Journal Cloud sandbox purchase from this store is required.');
+  if (previous.isActive && previousProduct === monthly) throw new Error('The monthly test subscription is still active. Retry after it expires.');
+  if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
+  if (!previous.isActive) {
+    const purchase = await billing.purchasePlan('annual');
+    if (purchase.productIdentifier !== annual) throw new Error('The store returned a different plan.');
+  }
+  if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
+  const restored = await billing.restorePurchases();
+  const receipt = (await purchases.getCustomerInfo()).entitlements.active.journal_cloud;
+  if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
+  if (!restored.active || sandboxProduct(receipt) !== annual) throw new Error('The store did not restore an active annual sandbox subscription.');
+  return 'The annual Journal Cloud sandbox subscription was restored for this test account.';
 }
 
 // Apple Security and Android Keystore return DER. Web Crypto expects two

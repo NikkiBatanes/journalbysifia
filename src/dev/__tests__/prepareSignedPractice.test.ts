@@ -5,7 +5,7 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash, generateKeyPairSync, randomUUID, sign, verify} from 'node:crypto';
-import {restorePracticeMonthlyPurchase, startFirstDeviceSetup, finishFirstDeviceSetup, uploadVaultPracticePhoto, recoverVaultPracticePhoto, recoverPracticeVaultAfterDeviceLoss, createHostedPracticeVault, saveHostedPracticeVault, recoverHostedPracticeVault, acceptPracticeApproval, approvePracticeDevice, getPracticePairingKey, uploadPracticePhotoArchive, downloadPracticePhotoArchive, listPracticeBackups, recoverSignedPracticeSnapshot, practiceFingerprint, rawPracticeSignature, reservePracticeSnapshot, uploadSignedPracticeSnapshot} from '../prepareSignedPractice';
+import {checkPracticeAnnualPurchase, restorePracticeMonthlyPurchase, startFirstDeviceSetup, finishFirstDeviceSetup, uploadVaultPracticePhoto, recoverVaultPracticePhoto, recoverPracticeVaultAfterDeviceLoss, createHostedPracticeVault, saveHostedPracticeVault, recoverHostedPracticeVault, acceptPracticeApproval, approvePracticeDevice, getPracticePairingKey, uploadPracticePhotoArchive, downloadPracticePhotoArchive, listPracticeBackups, recoverSignedPracticeSnapshot, practiceFingerprint, rawPracticeSignature, reservePracticeSnapshot, uploadSignedPracticeSnapshot} from '../prepareSignedPractice';
 import {restoreTransferredFixture} from '../journalArchiveTransferProbe';
 import archive from '../../native/NativeJournalArchiveCrypto';
 import {supabase} from '../../services/supabaseClient';
@@ -508,4 +508,48 @@ it('restores after a Play test resubscription only when the new receipt is sandb
   }
   expect(billing.purchasePlan).toHaveBeenCalledWith('monthly');
   expect(billing.restorePurchases).toHaveBeenCalledTimes(1);
+});
+
+describe('annual sandbox checkout and restore', () => {
+  beforeEach(() => {
+    (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: {...user, email: 'journal-first-device-qa-26@example.org', email_confirmed_at: '2026-11-28'}}});
+    jest.mocked(billing.getAuthenticatedUserId).mockReturnValue(owner);
+    jest.mocked(sdk.getAppUserID).mockResolvedValue(owner);
+    (billing.restorePurchases as jest.Mock).mockResolvedValue({active: true});
+  });
+  const apple = {store: 'APP_STORE', productIdentifier: 'app.journal.sifia.cloud.monthly', isSandbox: true, isActive: false};
+  const play = {store: 'PLAY_STORE', productIdentifier: 'journal_cloud', productPlanIdentifier: 'monthly', isSandbox: true, isActive: false};
+  function previous(receipt: object) {
+    (sdk.getCustomerInfo as jest.Mock).mockResolvedValueOnce({entitlements: {all: {journal_cloud: receipt}}});
+  }
+  it.each(['ios', 'android'] as const)('buys annual once and restores it on %s', async platform => {
+    const isApple = platform === 'ios';
+    const productIdentifier = isApple ? 'app.journal.sifia.cloud.annual' : 'journal_cloud:annual';
+    const active = {...(isApple ? {...apple, productIdentifier} : {...play, productPlanIdentifier: 'annual'}), isActive: true};
+    (billing.purchasePlan as jest.Mock).mockResolvedValue({productIdentifier});
+    for (const receipt of [isApple ? apple : play, active]) {
+      previous(receipt);
+      (sdk.getCustomerInfo as jest.Mock).mockResolvedValueOnce({entitlements: {active: {journal_cloud: active}}});
+      await expect(checkPracticeAnnualPurchase(platform)).resolves.toContain('annual Journal Cloud sandbox subscription was restored');
+    }
+    expect(billing.purchasePlan).toHaveBeenCalledTimes(1);
+    expect(billing.purchasePlan).toHaveBeenCalledWith('annual');
+  });
+  it('blocks purchases with an active monthly plan, production receipt, wrong store or changed identity', async () => {
+    for (const receipt of [{...apple, isActive: true}, {...apple, isSandbox: false}, play]) {
+      previous(receipt);
+      await expect(checkPracticeAnnualPurchase('ios')).rejects.toThrow();
+    }
+    previous(apple);
+    jest.mocked(sdk.getAppUserID).mockResolvedValueOnce(owner).mockResolvedValueOnce(randomUUID());
+    await expect(checkPracticeAnnualPurchase('ios')).rejects.toThrow('account changed');
+    expect(billing.purchasePlan).not.toHaveBeenCalled();
+    expect(billing.restorePurchases).not.toHaveBeenCalled();
+  });
+  it('rejects a restored entitlement from a different plan', async () => {
+    previous(play);
+    (billing.purchasePlan as jest.Mock).mockResolvedValue({productIdentifier: 'journal_cloud:annual'});
+    (sdk.getCustomerInfo as jest.Mock).mockResolvedValueOnce({entitlements: {active: {journal_cloud: {...play, isActive: true}}}});
+    await expect(checkPracticeAnnualPurchase('android')).rejects.toThrow('did not restore');
+  });
 });

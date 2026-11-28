@@ -214,6 +214,41 @@ describe('JournalCloudBillingCoordinator', () => {
     expect(sdk.purchasePackage).not.toHaveBeenCalled();
   });
 
+  it('skips checkout if the account changes while prices load', async () => {
+    const sdk = createSdk();
+    const coordinator = createCoordinator(sdk);
+    await coordinator.syncIdentity('user-a');
+    let finishOfferings!: (value: PurchasesOfferings) => void;
+    sdk.getOfferings.mockReturnValueOnce(new Promise(resolve => { finishOfferings = resolve; }));
+    const purchase = coordinator.purchasePlan('annual');
+    await coordinator.syncIdentity('user-b');
+    finishOfferings({current: offering} as PurchasesOfferings);
+    await expect(purchase).rejects.toBeInstanceOf(JournalCloudAccountRequiredError);
+    expect(sdk.purchasePackage).not.toHaveBeenCalled();
+  });
+
+  it('keeps checkout on its original store identity and discards a late result after sign-out', async () => {
+    const sdk = createSdk();
+    const coordinator = createCoordinator(sdk);
+    await coordinator.syncIdentity('user-a');
+    sdk.getOfferings.mockResolvedValue({current: offering} as PurchasesOfferings);
+    let sheetOpened!: () => void;
+    const opened = new Promise<void>(resolve => { sheetOpened = resolve; });
+    let finishPurchase!: (value: MakePurchaseResult) => void;
+    sdk.purchasePackage.mockImplementationOnce(() => {
+      sheetOpened();
+      return new Promise(resolve => { finishPurchase = resolve; });
+    });
+    const purchase = coordinator.purchasePlan('annual');
+    await opened;
+    const signOut = coordinator.syncIdentity(null);
+    expect(sdk.logOut).not.toHaveBeenCalled();
+    finishPurchase({productIdentifier: 'app.journal.sifia.cloud.annual', customerInfo: customerInfo(true)} as MakePurchaseResult);
+    await expect(purchase).rejects.toBeInstanceOf(JournalCloudAccountRequiredError);
+    await signOut;
+    expect(sdk.logOut).toHaveBeenCalledTimes(1);
+  });
+
   it('purchases only the validated selected package and requires server confirmation', async () => {
     const sdk = createSdk();
     const coordinator = createCoordinator(sdk);

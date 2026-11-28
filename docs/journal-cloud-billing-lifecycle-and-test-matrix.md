@@ -48,6 +48,19 @@ active monthly restore on Android. The emulator also showed intermittent
 app-not-responding prompts. Annual purchases and the release checkout
 experience still need verification.
 
+The development menu includes **Check annual sandbox purchase** on both
+platforms. Use the signed-in QA account with a previous sandbox receipt from
+that store. If monthly is active, the check waits for it to expire. If annual
+is active, it restores the plan directly. For an expired receipt, confirm only
+the annual sandbox checkout, then look for the annual restore confirmation.
+The iPhone Duo and Pixel 8 both stopped at the active monthly check on first use.
+Steps 38 (Pixel) and 39 (iPhone) also report annual events for these QA accounts.
+
+Checkout and restore keep the store identity tied to the Journal account
+that started the operation. Automated tests cover switching accounts while
+prices load and signing out while the checkout sheet is open. The customer
+preview describes the paid download and optional cloud subscription separately.
+
 This document implements the product boundary in
 [Journal Cloud entitlement and free-sync boundary](journal-cloud-entitlement-boundary.md):
 free compatible-record sync remains available to every signed-in account, while

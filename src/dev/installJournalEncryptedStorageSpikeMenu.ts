@@ -27,12 +27,14 @@ export const installJournalEncryptedStorageSpikeMenu = (): void => {
   installed = true;
 
   let restoringPurchase = false;
-  async function checkSandboxRestore(resubscribeOnPlay = false) {
+  async function checkSandboxRestore(action: 'restore' | 'resubscribe' | 'annual' = 'restore') {
     if (restoringPurchase) return;
     restoringPurchase = true;
     try {
-      const {restorePracticeMonthlyPurchase} = await import('./prepareSignedPractice');
-      Alert.alert('Sandbox purchase restore', await restorePracticeMonthlyPurchase(resubscribeOnPlay));
+      const {checkPracticeAnnualPurchase, restorePracticeMonthlyPurchase} = await import('./prepareSignedPractice');
+      if (Platform.OS !== 'android' && Platform.OS !== 'ios') return;
+      const message = action === 'annual' ? await checkPracticeAnnualPurchase(Platform.OS) : await restorePracticeMonthlyPurchase(action === 'resubscribe');
+      Alert.alert('Sandbox purchase restore', message);
     } catch (error) {
       Alert.alert('Sandbox purchase restore', error instanceof Error ? error.message : 'The store check could not finish.');
     } finally {
@@ -40,8 +42,9 @@ export const installJournalEncryptedStorageSpikeMenu = (): void => {
     }
   }
   DevSettings.addMenuItem('Restore sandbox purchase', () => checkSandboxRestore());
+  DevSettings.addMenuItem('Check annual sandbox purchase', () => checkSandboxRestore('annual'));
   if (Platform.OS === 'android') {
-    DevSettings.addMenuItem('Resubscribe and restore Play test plan', () => checkSandboxRestore(true));
+    DevSettings.addMenuItem('Resubscribe and restore Play test plan', () => checkSandboxRestore('resubscribe'));
   }
 
   let transferBusy = false;

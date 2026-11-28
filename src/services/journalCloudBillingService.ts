@@ -331,7 +331,8 @@ export class JournalCloudBillingCoordinator {
   async purchasePlan(
     billingPeriod: JournalCloudPlanSnapshot['billingPeriod'],
   ): Promise<JournalCloudPurchaseSnapshot> {
-    if (!this.currentUserId) {
+    const session = this.requestedSession;
+    if (!session.userId || session.userId !== this.currentUserId) {
       throw new JournalCloudAccountRequiredError();
     }
 
@@ -364,7 +365,9 @@ export class JournalCloudBillingCoordinator {
       throw new Error('The selected Journal Cloud plan is unavailable.');
     }
 
-    const result = await this.sdk.purchasePackage(packageItem);
+    const result = await this.withStoreSession(session, () =>
+      this.sdk.purchasePackage(packageItem),
+    );
     const selectedProduct = packageItem.product.identifier;
     if (result.productIdentifier !== selectedProduct) {
       // Play returns the subscription ID on the transaction and the base plan on the entitlement.
@@ -397,35 +400,37 @@ export class JournalCloudBillingCoordinator {
     };
   }
 
-  async restorePurchases(): Promise<JournalCloudEntitlementSnapshot> {
-    const session = this.requestedSession;
-    if (!session.userId || session.userId !== this.currentUserId) {
-      throw new JournalCloudAccountRequiredError();
-    }
-
-    // Keep the SDK on this account until the store returns. Discard a late
-    // response if Journal requested a different session in the meantime.
-    const restore = this.identityQueue.then(async () => {
+  private async withStoreSession<T>(
+    session: {userId: string | null},
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    // Keep the store on the original account until its sheet returns.
+    const request = this.identityQueue.then(async () => {
       if (
+        !session.userId ||
         session !== this.requestedSession ||
         session.userId !== this.currentUserId
       ) {
         throw new JournalCloudAccountRequiredError();
       }
-      const customerInfo = await this.sdk.restorePurchases();
+      const result = await operation();
       if (session !== this.requestedSession) {
         throw new JournalCloudAccountRequiredError();
       }
-      return toJournalCloudEntitlementSnapshot(
-        customerInfo,
-        this.configuration.entitlementIdentifier,
-      );
+      return result;
     });
-    this.identityQueue = restore.then(
-      () => undefined,
-      () => undefined,
+    this.identityQueue = request.then(() => undefined, () => undefined);
+    return request;
+  }
+
+  async restorePurchases(): Promise<JournalCloudEntitlementSnapshot> {
+    const customerInfo = await this.withStoreSession(this.requestedSession, () =>
+      this.sdk.restorePurchases(),
     );
-    return restore;
+    return toJournalCloudEntitlementSnapshot(
+      customerInfo,
+      this.configuration.entitlementIdentifier,
+    );
   }
 }
 
