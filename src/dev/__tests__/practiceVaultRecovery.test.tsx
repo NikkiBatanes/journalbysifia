@@ -2,12 +2,16 @@ import React from 'react';
 import {fireEvent, render, screen} from '@testing-library/react-native';
 import PracticeVaultRecovery, {importPracticeEntry, reopenPracticeEntry, verifyPracticeVault} from '../PracticeVaultRecovery';
 
+const mockBackup = jest.fn();
+const mockResume = jest.fn();
 const mockHistory = jest.fn();
 const mockSelectedRestore = jest.fn();
 const mockCloudCreate = jest.fn();
 const mockCloudSave = jest.fn();
 const mockCloudRecover = jest.fn();
 jest.mock('../prepareSignedPractice', () => ({
+  uploadVaultPracticePhoto: (...args: unknown[]) => mockBackup(...args),
+  resumeFirstPhonePracticeUpload: () => mockResume(),
   listPracticeBackups: (...args: unknown[]) => mockHistory(...args),
   recoverVaultPracticePhoto: (...args: unknown[]) => mockSelectedRestore(...args),
   createHostedPracticeVault: (...args: unknown[]) => mockCloudCreate(...args),
@@ -140,5 +144,21 @@ test('the first phone reloads history, selects the older backup and retries with
   await screen.findByText('The selected journal entry and photo were restored and reopened.');
   expect(mockHistory).toHaveBeenCalledWith(true);
   expect(mockSelectedRestore).toHaveBeenLastCalledWith('older', code, true);
+  expect(screen.queryByLabelText('Saved vault recovery code')).toBeNull();
+});
+
+test('a first phone can resume its queued backup after an interrupted submission', async () => {
+  mockBackup.mockRejectedValueOnce(new Error('unconfirmed'));
+  mockResume.mockResolvedValueOnce(2141);
+  render(<PracticeVaultRecovery />);
+  fireEvent.press(screen.getByText('Back up on this first phone'));
+  fireEvent.changeText(screen.getByLabelText('Saved vault recovery code'), code);
+  fireEvent.press(screen.getByText('Back up entry and photo'));
+  await screen.findByText(/Backup could not be confirmed/);
+  expect(mockBackup).toHaveBeenCalledWith(expect.any(String), code, true);
+  fireEvent.press(screen.getByText('Resume interrupted upload'));
+  await screen.findByText('Your practice backup was verified and saved.');
+  expect(mockResume).toHaveBeenCalledTimes(1);
+  expect(mockBackup).toHaveBeenCalledTimes(1);
   expect(screen.queryByLabelText('Saved vault recovery code')).toBeNull();
 });

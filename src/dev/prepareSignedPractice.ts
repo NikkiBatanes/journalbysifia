@@ -90,11 +90,11 @@ function checkPendingBytes(id: unknown, ciphertext: unknown, binary: boolean) {
   }
 }
 
-async function uploadQueuedPractice(sample: Practice | undefined, binary: boolean) {
+async function uploadQueuedPractice(sample: Practice | undefined, binary: boolean, email = qaEmail) {
   if (uploading) throw new Error('A practice upload is already running.');
   uploading = true;
   try {
-    const {owner} = await rehearsalSession(sample?.owner);
+    const {owner} = await rehearsalSession(sample?.owner, email);
     if (sample) checkPendingBytes(sample.snapshotId, sample.ciphertext, binary);
     const legacyKey = 'journal:dev:pending-cloud-upload:v1:' + owner;
     const saved = await AsyncStorage.getItem(legacyKey);
@@ -105,7 +105,7 @@ async function uploadQueuedPractice(sample: Practice | undefined, binary: boolea
       if (sample && (pending.snapshotId !== sample.snapshotId || pending.ciphertext !== sample.ciphertext)) {
         throw new Error('Resume the earlier practice upload first.');
       }
-      const bytes = await submitPracticeSnapshot({owner, snapshotId: pending.snapshotId, ciphertext: pending.ciphertext}, true);
+      const bytes = await submitPracticeSnapshot({owner, snapshotId: pending.snapshotId, ciphertext: pending.ciphertext}, true, false, email);
       await AsyncStorage.removeItem(legacyKey);
       return bytes;
     }
@@ -125,7 +125,7 @@ async function uploadQueuedPractice(sample: Practice | undefined, binary: boolea
       if (sample && (snapshotId !== sample.snapshotId || ciphertext !== sample.ciphertext)) {
         throw new Error('Resume the earlier practice upload first.');
       }
-      const bytes = await submitPracticeSnapshot({owner, snapshotId, ciphertext}, true, row.binary === 1);
+      const bytes = await submitPracticeSnapshot({owner, snapshotId, ciphertext}, true, row.binary === 1, email);
       await db.execute('DELETE FROM pending WHERE owner=? AND snapshotId=? AND ciphertext=?', [owner, snapshotId, ciphertext]);
       return bytes;
     } finally {
@@ -136,8 +136,8 @@ async function uploadQueuedPractice(sample: Practice | undefined, binary: boolea
   }
 }
 
-async function submitPracticeSnapshot(sample: Practice, upload: boolean, binary = false) {
-  const {owner, audience, identity, headers, url, challenge} = await requestPracticeChallenge(sample.snapshotId, sample.ciphertext, sample.owner);
+async function submitPracticeSnapshot(sample: Practice, upload: boolean, binary = false, email = qaEmail) {
+  const {owner, audience, identity, headers, url, challenge} = await requestPracticeChallenge(sample.snapshotId, sample.ciphertext, sample.owner, email);
   const encrypted = toByteArray(sample.ciphertext);
   const bytes = encrypted.length;
   if (binary && (bytes > maxPhotoArchiveBytes || !bytes)) throw new Error('Unexpected practice photo archive size.');
@@ -164,7 +164,7 @@ async function submitPracticeSnapshot(sample: Practice, upload: boolean, binary 
     || (upload && confirmation.verifiedBytes !== bytes)) {
     throw new Error('The server did not confirm this practice entry.');
   }
-  await rehearsalSession(sample.owner);
+  await rehearsalSession(sample.owner, email);
   return bytes;
 }
 
@@ -402,14 +402,20 @@ function normalizeVaultCode(input: string) {
   return code;
 }
 
-export async function uploadVaultPracticePhoto(snapshotId: string, input: string) {
+export function resumeFirstPhonePracticeUpload() {
+  return uploadQueuedPractice(undefined, true, firstDeviceQA);
+}
+
+export async function uploadVaultPracticePhoto(snapshotId: string, input: string, firstPhone = false) {
   if (!uuid.test(snapshotId)) throw new Error('Invalid practice snapshot ID.');
   const code = normalizeVaultCode(input);
-  const {owner} = await rehearsalSession();
-  const wrapper = await exchangePracticeWrapper(owner);
+  const email = firstPhone ? firstDeviceQA : qaEmail;
+  const {owner} = await rehearsalSession(undefined, email);
+  const wrapper = firstPhone ? (await readFirstDeviceRecord(owner))?.wrapper : await exchangePracticeWrapper(owner);
+  if (!wrapper) throw new Error('The first phone is missing its saved vault details.');
   const prepared = JSON.parse(await archive.practiceVaultSnapshot(owner.replace(/-/g, ''), wrapper.vaultId.replace(/-/g, ''),
     code, wrapper.wrapped, snapshotId.replace(/-/g, ''), '', true));
-  const bytes = await uploadPracticePhotoArchive({owner, snapshotId, ciphertext: prepared.ciphertext});
+  const bytes = await uploadQueuedPractice({owner, snapshotId, ciphertext: prepared.ciphertext}, true, email);
   return {snapshotId, bytes};
 }
 

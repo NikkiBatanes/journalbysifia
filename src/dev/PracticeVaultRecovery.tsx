@@ -3,7 +3,7 @@ import {Button, Text, TextInput, View} from 'react-native';
 import {v4 as uuid} from 'uuid';
 
 type Packet = {vaultId: string; wrapped: string; fingerprint: string; entry?: string};
-type Step = 'firstHistory' | 'firstRestore' | 'firstRegistered' | 'backupPhoto' | 'restorePhoto' | 'photoDone' | 'replaceDevice' | 'choose' | 'show' | 'confirm' | 'transfer' | 'recover' | 'done' | 'cloudSaved' | 'opened';
+type Step = 'firstBackup' | 'firstHistory' | 'firstRestore' | 'firstRegistered' | 'backupPhoto' | 'restorePhoto' | 'photoDone' | 'replaceDevice' | 'choose' | 'show' | 'confirm' | 'transfer' | 'recover' | 'done' | 'cloudSaved' | 'opened';
 
 function recoveryModule() {
   return require('../native/NativeJournalArchiveCrypto').default as
@@ -98,6 +98,27 @@ export default function PracticeVaultRecovery() {
     }
   }
 
+  async function backUpFirstPhone(resume: boolean) {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const service = hostedPracticeModule();
+      if (resume) await service.resumeFirstPhonePracticeUpload();
+      else await service.uploadVaultPracticePhoto(uuid(), code, true);
+      reset('photoDone');
+      setEntryText('Your practice backup was verified and saved.');
+    } catch (cause) {
+      setError(cause instanceof Error && cause.message.includes('no interrupted practice upload')
+        ? 'There is no upload to resume on this phone.'
+        : 'Backup could not be confirmed. Check your connection and saved code. If an upload started, choose Resume interrupted upload.');
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
   async function submit(reopening = false, useCloud = hosted, first = firstDevice) {
     if (running.current) return;
     running.current = true;
@@ -170,8 +191,17 @@ export default function PracticeVaultRecovery() {
 
   return <View>
     <Text accessibilityRole="header">Practice recovering a vault key</Text>
-    {(step === 'choose' || step === 'firstRegistered') &&
-      <Button title="Restore a backup on this first phone" disabled={busy} onPress={openFirstHistory} />}
+    {(step === 'choose' || step === 'firstRegistered') && <>
+      <Button title="Back up on this first phone" disabled={busy} onPress={() => reset('firstBackup')} />
+      <Button title="Restore a backup on this first phone" disabled={busy} onPress={openFirstHistory} />
+    </>}
+    {step === 'firstBackup' && <>
+      <Text>Enter your vault recovery code to back up the practice entry and photo.</Text>
+      <TextInput accessibilityLabel="Saved vault recovery code" secureTextEntry autoCorrect={false} autoCapitalize="none"
+        maxLength={100} value={code} onChangeText={setCode} />
+      <Button title="Back up entry and photo" disabled={busy || !code.trim()} onPress={() => backUpFirstPhone(false)} />
+      <Button title="Resume interrupted upload" disabled={busy} onPress={() => backUpFirstPhone(true)} />
+    </>}
     {step === 'firstHistory' && <>
       {busy && <Text>Loading backups…</Text>}
       {!busy && !error && <Text>{versions.length ? 'Choose a backup to restore.' : 'No verified backups yet.'}</Text>}
