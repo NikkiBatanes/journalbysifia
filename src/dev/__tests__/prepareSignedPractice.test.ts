@@ -10,7 +10,7 @@ import {restoreTransferredFixture} from '../journalArchiveTransferProbe';
 import archive from '../../native/NativeJournalArchiveCrypto';
 import {supabase} from '../../services/supabaseClient';
 
-jest.mock('react-native-purchases', () => ({__esModule: true, default: {getAppUserID: jest.fn(), getCustomerInfo: jest.fn()}}));
+jest.mock('react-native-purchases', () => ({__esModule: true, default: {getAppUserID: jest.fn(), getCustomerInfo: jest.fn(), invalidateCustomerInfoCache: jest.fn()}}));
 jest.mock('../../services/journalCloudBillingService', () => ({journalCloudBillingService: {getAuthenticatedUserId: jest.fn(), restorePurchases: jest.fn(), purchasePlan: jest.fn()}}));
 
 jest.mock('../../services/supabaseClient', () => ({supabase: {auth: {getUser: jest.fn(), getSession: jest.fn()}}}));

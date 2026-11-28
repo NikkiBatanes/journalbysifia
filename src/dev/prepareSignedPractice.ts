@@ -77,10 +77,16 @@ export async function checkPracticeAnnualPurchase(platform: 'ios' | 'android'): 
     return platform === 'ios' ? receipt.productIdentifier : `${receipt.productIdentifier}:${receipt.productPlanIdentifier}`;
   }
 
+  // Sandbox renewals and expirations can occur between cached SDK reads.
+  await purchases.invalidateCustomerInfoCache();
   const previous = (await purchases.getCustomerInfo()).entitlements.all.journal_cloud;
   const previousProduct = sandboxProduct(previous);
   if (previousProduct !== annual && previousProduct !== monthly) throw new Error('An existing Journal Cloud sandbox purchase from this store is required.');
-  if (previous.isActive && previousProduct === monthly) throw new Error('The monthly test subscription is still active. Retry after it expires.');
+  if (previous.isActive && previousProduct === monthly) {
+    const end = previous.expirationDate ? new Date(previous.expirationDate) : null;
+    const timing = end && Number.isFinite(end.getTime()) ? ` This test period ends at ${end.toLocaleTimeString()}.` : '';
+    throw new Error(`The monthly test subscription is still active.${timing} Retry after it expires.`);
+  }
   if (!await matchesOwner()) throw new Error('The signed-in account changed. Reopen the check.');
   if (!previous.isActive) {
     const purchase = await billing.purchasePlan('annual');
