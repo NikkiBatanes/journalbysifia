@@ -163,9 +163,9 @@ async function submitPracticeSnapshot(sample: Practice, upload: boolean, binary 
   return bytes;
 }
 
-async function requestPracticeChallenge(snapshotId: string, ciphertext: string, expectedOwner?: string) {
+async function requestPracticeChallenge(snapshotId: string, ciphertext: string, expectedOwner?: string, email = qaEmail) {
   if (!uuid.test(snapshotId) && (!['latest', 'versions'].includes(snapshotId) || ciphertext !== '')) throw new Error('Invalid rehearsal configuration.');
-  const {owner, audience, headers, url} = await practiceConnection(expectedOwner);
+  const {owner, audience, headers, url} = await practiceConnection(expectedOwner, email);
   return requestDeviceChallenge(owner, audience, headers, url, ciphertext);
 }
 
@@ -190,8 +190,8 @@ async function requestDeviceChallenge(owner: string, audience: string, headers: 
   return {owner, audience, identity, headers, url, challenge};
 }
 
-async function signedPracticeRead(snapshotId: string, binary = false) {
-  const {owner, audience, identity, headers, url, challenge} = await requestPracticeChallenge(snapshotId, '');
+async function signedPracticeRead(snapshotId: string, binary = false, email = qaEmail) {
+  const {owner, audience, identity, headers, url, challenge} = await requestPracticeChallenge(snapshotId, '', undefined, email);
   const message = JSON.stringify(['journal-cloud/download-practice/v1', audience, owner, challenge, snapshotId]);
   const device = await archive.practiceDeviceProof(owner, '', message);
   if (identity.publicKeyHex !== device.publicKeyHex) throw new Error('The practice device key changed.');
@@ -206,8 +206,9 @@ async function signedPracticeRead(snapshotId: string, binary = false) {
 const lastRestoreKey = (owner: string) => 'journal:dev:last-verified-cloud-restore:v1:' + owner;
 export type PracticeBackupVersion = {snapshotId: string; createdAt: string; bytes: number; lastRestoreCheckedHere?: true};
 
-export async function listPracticeBackups(): Promise<PracticeBackupVersion[]> {
-  const {owner, response} = await signedPracticeRead('versions');
+export async function listPracticeBackups(firstPhone = false): Promise<PracticeBackupVersion[]> {
+  const email = firstPhone ? firstDeviceQA : qaEmail;
+  const {owner, response} = await signedPracticeRead('versions', false, email);
   const data = await response.json();
   if (!Array.isArray(data?.versions) || data.versions.length > 10 || !data.versions.every((v: PracticeBackupVersion) =>
     typeof v?.snapshotId === 'string' && uuid.test(v.snapshotId) && typeof v.createdAt === 'string' &&
@@ -216,7 +217,7 @@ export async function listPracticeBackups(): Promise<PracticeBackupVersion[]> {
   }
   // History remains available if the device cannot read its optional verification marker.
   const lastVerified = await AsyncStorage.getItem(lastRestoreKey(owner)).catch(() => null);
-  await rehearsalSession(owner);
+  await rehearsalSession(owner, email);
   return data.versions.map(({snapshotId, createdAt, bytes}: PracticeBackupVersion) => ({
     snapshotId, createdAt, bytes, ...(lastVerified === snapshotId ? {lastRestoreCheckedHere: true} : {}),
   }));
@@ -229,9 +230,9 @@ export async function recoverSignedPracticeSnapshot(snapshotId: string, recovery
   return verifyRestoredPracticeBackup(owner, returnedId, () => archive.cloudPracticeSnapshot(recoveryCode, ciphertext, false));
 }
 
-async function verifyRestoredPracticeBackup(owner: string, returnedId: string, openDocument: () => Promise<string>) {
+async function verifyRestoredPracticeBackup(owner: string, returnedId: string, openDocument: () => Promise<string>, email = qaEmail) {
   const document = await openDocument();
-  await rehearsalSession(owner);
+  await rehearsalSession(owner, email);
   let entry: string;
   if (document.includes('\n')) {
     const {verifyCloudPhotoRestore} = require('./journalStreamingSnapshotRestore') as typeof import('./journalStreamingSnapshotRestore');
@@ -239,7 +240,7 @@ async function verifyRestoredPracticeBackup(owner: string, returnedId: string, o
   } else {
     entry = await restoreTransferredFixture(document);
   }
-  await rehearsalSession(owner);
+  await rehearsalSession(owner, email);
   try {
     await AsyncStorage.setItem(lastRestoreKey(owner), returnedId);
   } catch {
@@ -252,9 +253,9 @@ export async function downloadPracticePhotoArchive(snapshotId: string) {
   return (await readPracticePhotoArchive(snapshotId)).ciphertext;
 }
 
-async function readPracticePhotoArchive(snapshotId: string) {
+async function readPracticePhotoArchive(snapshotId: string, email = qaEmail) {
   if (snapshotId !== 'latest' && !uuid.test(snapshotId)) throw new Error('Invalid practice snapshot ID.');
-  const {owner, response} = await signedPracticeRead(snapshotId, true);
+  const {owner, response} = await signedPracticeRead(snapshotId, true, email);
   const digest = response.headers.get('X-Journal-SHA256');
   const returnedId = response.headers.get('X-Journal-Snapshot-Id');
   if (!returnedId || !uuid.test(returnedId) || (snapshotId !== 'latest' && returnedId !== snapshotId) || !digest || !/^[a-f0-9]{64}$/.test(digest) ||
@@ -267,7 +268,7 @@ async function readPracticePhotoArchive(snapshotId: string) {
   if ((await archive.practiceDeviceProof(owner, encoded, '')).digest !== digest) {
     throw new Error('The downloaded photo archive differs from its stored digest.');
   }
-  await rehearsalSession(owner);
+  await rehearsalSession(owner, email);
   return {owner, ciphertext: encoded, returnedId};
 }
 
@@ -407,14 +408,17 @@ export async function uploadVaultPracticePhoto(snapshotId: string, input: string
   return {snapshotId, bytes};
 }
 
-export async function recoverVaultPracticePhoto(snapshotId: string, input: string) {
+export async function recoverVaultPracticePhoto(snapshotId: string, input: string, firstPhone = false) {
   if (snapshotId !== 'latest' && !uuid.test(snapshotId)) throw new Error('Invalid practice snapshot ID.');
   const code = normalizeVaultCode(input);
-  const {owner, ciphertext, returnedId} = await readPracticePhotoArchive(snapshotId);
-  const wrapper = await exchangePracticeWrapper(owner);
+  if (firstPhone && !uuid.test(snapshotId)) throw new Error('Choose a backup to restore.');
+  const email = firstPhone ? firstDeviceQA : qaEmail;
+  const {owner, ciphertext, returnedId} = await readPracticePhotoArchive(snapshotId, email);
+  const wrapper = firstPhone ? (await readFirstDeviceRecord(owner))?.wrapper : await exchangePracticeWrapper(owner);
+  if (!wrapper) throw new Error('The first phone is missing its saved vault details.');
   return verifyRestoredPracticeBackup(owner, returnedId, () => archive.practiceVaultSnapshot(
     owner.replace(/-/g, ''), wrapper.vaultId.replace(/-/g, ''), code, wrapper.wrapped,
-    returnedId.replace(/-/g, ''), ciphertext, false));
+    returnedId.replace(/-/g, ''), ciphertext, false), email);
 }
 
 export async function recoverHostedPracticeVault(code: string) {

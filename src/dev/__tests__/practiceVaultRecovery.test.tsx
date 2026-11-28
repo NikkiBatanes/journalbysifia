@@ -2,10 +2,14 @@ import React from 'react';
 import {fireEvent, render, screen} from '@testing-library/react-native';
 import PracticeVaultRecovery, {importPracticeEntry, reopenPracticeEntry, verifyPracticeVault} from '../PracticeVaultRecovery';
 
+const mockHistory = jest.fn();
+const mockSelectedRestore = jest.fn();
 const mockCloudCreate = jest.fn();
 const mockCloudSave = jest.fn();
 const mockCloudRecover = jest.fn();
 jest.mock('../prepareSignedPractice', () => ({
+  listPracticeBackups: (...args: unknown[]) => mockHistory(...args),
+  recoverVaultPracticePhoto: (...args: unknown[]) => mockSelectedRestore(...args),
   createHostedPracticeVault: (...args: unknown[]) => mockCloudCreate(...args),
   saveHostedPracticeVault: (...args: unknown[]) => mockCloudSave(...args),
   recoverHostedPracticeVault: (...args: unknown[]) => mockCloudRecover(...args),
@@ -112,4 +116,29 @@ test('the cloud practice flow re-enters the saved code and recovers on a second 
   fireEvent.press(screen.getByText('Recover practice vault key'));
   await screen.findByText('The vault key was recovered and verified on this device.');
   expect(mockCloudRecover).toHaveBeenCalledWith(code);
+});
+
+
+test('the first phone reloads history, selects the older backup and retries with the saved code', async () => {
+  mockHistory.mockRejectedValueOnce(new Error()).mockResolvedValueOnce([]).mockResolvedValueOnce([
+    {snapshotId:'newer', createdAt:'2026-11-28T09:00:00Z', bytes:2142},
+    {snapshotId:'older', createdAt:'2026-11-27T09:00:00Z', bytes:2141},
+  ]);
+  mockSelectedRestore.mockRejectedValueOnce(new Error()).mockResolvedValueOnce('entry');
+  render(<PracticeVaultRecovery />);
+  fireEvent.press(screen.getByText('Restore a backup on this first phone'));
+  await screen.findByText(/Could not load backups/);
+  fireEvent.press(screen.getByText('Refresh backups'));
+  await screen.findByText('No verified backups yet.');
+  fireEvent.press(screen.getByText('Refresh backups'));
+  fireEvent.press(await screen.findByText(/2141 bytes/));
+  fireEvent.changeText(screen.getByLabelText('Saved vault recovery code'), 'wrong');
+  fireEvent.press(screen.getByText('Restore this backup'));
+  await screen.findByText(/Could not restore this backup/);
+  fireEvent.changeText(screen.getByLabelText('Saved vault recovery code'), code);
+  fireEvent.press(screen.getByText('Restore this backup'));
+  await screen.findByText('The selected journal entry and photo were restored and reopened.');
+  expect(mockHistory).toHaveBeenCalledWith(true);
+  expect(mockSelectedRestore).toHaveBeenLastCalledWith('older', code, true);
+  expect(screen.queryByLabelText('Saved vault recovery code')).toBeNull();
 });

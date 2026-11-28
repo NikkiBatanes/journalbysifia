@@ -3,7 +3,7 @@ import {Button, Text, TextInput, View} from 'react-native';
 import {v4 as uuid} from 'uuid';
 
 type Packet = {vaultId: string; wrapped: string; fingerprint: string; entry?: string};
-type Step = 'firstRegistered' | 'backupPhoto' | 'restorePhoto' | 'photoDone' | 'replaceDevice' | 'choose' | 'show' | 'confirm' | 'transfer' | 'recover' | 'done' | 'cloudSaved' | 'opened';
+type Step = 'firstHistory' | 'firstRestore' | 'firstRegistered' | 'backupPhoto' | 'restorePhoto' | 'photoDone' | 'replaceDevice' | 'choose' | 'show' | 'confirm' | 'transfer' | 'recover' | 'done' | 'cloudSaved' | 'opened';
 
 function recoveryModule() {
   return require('../native/NativeJournalArchiveCrypto').default as
@@ -75,8 +75,27 @@ export default function PracticeVaultRecovery() {
   const [firstDevice, setFirstDevice] = useState(false);
   const [owner, setOwner] = useState('');
 
+  const [versions, setVersions] = useState<import('./prepareSignedPractice').PracticeBackupVersion[]>([]);
+  const [selected, setSelected] = useState<import('./prepareSignedPractice').PracticeBackupVersion>();
+
   function reset(next: Step) {
+    setVersions([]); setSelected(undefined);
     setCode(''); setPacket(''); setEntryText(''); setError(''); setStep(next); setOwner('');
+  }
+
+  async function openFirstHistory() {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    reset('firstHistory');
+    try {
+      setVersions(await hostedPracticeModule().listPracticeBackups(true));
+    } catch {
+      setError('Could not load backups. Check your connection and sign in on the registered practice phone, then retry.');
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
   }
 
   async function submit(reopening = false, useCloud = hosted, first = firstDevice) {
@@ -88,6 +107,10 @@ export default function PracticeVaultRecovery() {
       if (reopening) {
         const entry = await reopenPracticeEntry();
         setEntryText(entry); setStep('opened');
+      } else if (step === 'firstRestore' && selected) {
+        await hostedPracticeModule().recoverVaultPracticePhoto(selected.snapshotId, code, true);
+        reset('photoDone');
+        setEntryText('The selected journal entry and photo were restored and reopened.');
       } else if (step === 'choose') {
         if (useCloud) {
           const service = hostedPracticeModule();
@@ -135,7 +158,8 @@ export default function PracticeVaultRecovery() {
         if (saved) setEntryText('Your practice entry is saved on this device.');
       }
     } catch (cause) {
-      if (first) setError(cause instanceof Error && /^(First-device|Reopen the saved|Check your saved|Use the designated)/.test(cause.message) ? (cause.message.startsWith('Use the designated') ? 'Sign in to the first-device rehearsal account before starting.' : cause.message) : 'Could not confirm first-phone setup. Check the test account and saved code.');
+      if (step === 'firstRestore') setError('Could not restore this backup. Check the saved vault code and your connection, then retry.');
+      else if (first) setError(cause instanceof Error && /^(First-device|Reopen the saved|Check your saved|Use the designated)/.test(cause.message) ? (cause.message.startsWith('Use the designated') ? 'Sign in to the first-device rehearsal account before starting.' : cause.message) : 'Could not confirm first-phone setup. Check the test account and saved code.');
       else if (useCloud && cause instanceof Error && /^(Check the test device enrollment|Another practice vault is already saved|No practice vault has been saved)/.test(cause.message)) {
         setError(cause.message);
       } else setError(reopening ? 'No readable practice entry was found on this device.' : step === 'choose' ? 'The practice vault could not be created.' : 'Check the recovery code and the practice vault details.');
@@ -146,6 +170,23 @@ export default function PracticeVaultRecovery() {
 
   return <View>
     <Text accessibilityRole="header">Practice recovering a vault key</Text>
+    {(step === 'choose' || step === 'firstRegistered') &&
+      <Button title="Restore a backup on this first phone" disabled={busy} onPress={openFirstHistory} />}
+    {step === 'firstHistory' && <>
+      {busy && <Text>Loading backups…</Text>}
+      {!busy && !error && <Text>{versions.length ? 'Choose a backup to restore.' : 'No verified backups yet.'}</Text>}
+      {versions.map(version => <Button key={version.snapshotId}
+        title={new Date(version.createdAt).toLocaleString() + ' · ' + version.bytes + ' bytes'}
+        onPress={() => {setSelected(version); setStep('firstRestore');}} />)}
+      {!busy && <Button title="Refresh backups" onPress={openFirstHistory} />}
+    </>}
+    {step === 'firstRestore' && selected && <>
+      <Text>Restore the backup from {new Date(selected.createdAt).toLocaleString()}.</Text>
+      <TextInput accessibilityLabel="Saved vault recovery code" secureTextEntry autoCorrect={false} autoCapitalize="none"
+        maxLength={100} value={code} onChangeText={setCode} />
+      <Button title="Restore this backup" disabled={busy || !code.trim()} onPress={() => submit()} />
+      <Button title="Choose another backup" disabled={busy} onPress={openFirstHistory} />
+    </>}
     {step === 'choose' && <>
       <Button title="Set up the first practice phone" disabled={busy} onPress={() => submit(false, true, true)} />
       <Button title="Create a practice vault" disabled={busy} onPress={() => submit(false, false, false)} />
