@@ -25,7 +25,8 @@ import {
   validateJournalCloudOffering,
   type JournalCloudPlanSnapshot,
 } from '../services/journalCloudBillingService';
-import {restoreJournalCloudServerAccess} from '../services/journalCloudEntitlementService';
+import SubscriberBackupHistory from '../components/journal/SubscriberBackupHistory';
+import {readJournalCloudBackupAccess, restoreJournalCloudServerAccess} from '../services/journalCloudEntitlementService';
 import {Colors} from '../theme/colors';
 import {triggerLightHaptic} from '../utils/haptics';
 import {Logger} from '../utils/ProductionLogger';
@@ -84,6 +85,20 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
     return () => { mounted.current = false; };
   }, []);
 
+  const historyOwner = restoreId && !testerId && !sandboxRestoreOnly ? restoreId : null;
+  const [canReadHistory, setCanReadHistory] = useState(false);
+  const accessRevision = useRef(0);
+  useEffect(() => {
+    if (!historyOwner) return;
+    const revision = ++accessRevision.current;
+    readJournalCloudBackupAccess(historyOwner).then(status => {
+      if (revision === accessRevision.current) setCanReadHistory(status === 'active' || status === 'recovery_only');
+    }).catch(() => {
+      if (revision === accessRevision.current) setCanReadHistory(false);
+    });
+    return () => {accessRevision.current++;};
+  }, [historyOwner]);
+
   async function checkout(action: 'purchase' | 'restore') {
     const owner = action === 'restore' ? restoreId : testerId;
     if (!owner || locked.current) return;
@@ -122,6 +137,10 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
       }
       const status = await restoreJournalCloudServerAccess(owner);
       if (!mounted.current || journalCloudBillingService.getAuthenticatedUserId() !== owner) return;
+      if (historyOwner === owner && status !== 'retry_later') {
+        accessRevision.current++;
+        setCanReadHistory(status === 'active' || status === 'recovery_only');
+      }
       if (status === 'retry_later') {
         setStoreMessage('A subscription check is already in progress. Try again in a minute.');
       } else if (testerId) {
@@ -241,6 +260,8 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
           Get 5 GB to back up your entries, note blocks and compressed photos
           automatically. Sync across devices and restore your journal on a new phone.
         </ThemedText>
+
+        {historyOwner && canReadHistory && <SubscriberBackupHistory key={historyOwner} owner={historyOwner} />}
 
         {pairedOwner && <SessionNoteBackupHistory
           list={async () => {

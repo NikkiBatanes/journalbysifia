@@ -103,6 +103,10 @@ export async function restoreJournalCloudServerAccess(owner: string): Promise<'a
   if (data?.status !== 'recovered' && data?.status !== 'existing_records') {
     throw new Error('Journal Cloud verification unavailable');
   }
+  return readJournalCloudBackupAccess(owner);
+}
+
+export async function readJournalCloudBackupAccess(owner: string): Promise<'active' | 'inactive' | 'recovery_only'> {
   // Pin the final check to the same account even if sign-in changes mid-request.
   // The database checks production billing evidence and the recovery deadline.
   const {data: current, error: authError} = await supabase.auth.getSession();

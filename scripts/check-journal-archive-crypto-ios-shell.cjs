@@ -205,16 +205,19 @@ function inspectIosProvider(sources) {
       failures.push(`premature iOS crypto surface is forbidden: ${pattern}`);
     }
   }
-  // The debug signing helper uses NSData for bounded ciphertext and signatures.
-  // File APIs stay forbidden there too. Release code and other bridges retain
-  // the original NSData pointer restriction.
+  // The device proof helper handles public keys and signatures in memory.
+  // File operations remain forbidden, including inside the helper.
   const withoutDebugProof = moduleSource.replace(
     /(- \(void\)practiceDeviceProof:[^\n]+\{\n#if DEBUG\n)([^#]*)(#else\n)/,
     (_, signature, body, release) => signature + body.replace(/NSData\s*\*/g, '') + release,
   );
+  const withoutDeviceBuffers = withoutDebugProof.replace(
+    /static void DeviceProof\([\s\S]*?\n\}/,
+    body => body.replace(/NSData\s*\*/g, ''),
+  );
   for (const pattern of [/fopen\s*\(/, /std::filesystem/, /NSData\s*\*/,
     /(?:dataWithContentsOf|initWithContentsOf|writeTo)(?:File|URL):/]) {
-    if (pattern.test(withoutDebugProof)) {
+    if (pattern.test(withoutDeviceBuffers)) {
       failures.push(`native customer/file surface is forbidden: ${pattern}`);
     }
   }

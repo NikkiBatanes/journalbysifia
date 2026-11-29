@@ -5,7 +5,10 @@ import JournalCloudScreen from '../JournalCloudScreen';
 
 const mockSettings = {JOURNAL_CLOUD_STORE_TEST: false, JOURNAL_CLOUD_PRODUCTION_RESTORE: false};
 const mockVerify = jest.fn();
+const mockAccess = jest.fn().mockResolvedValue('inactive');
+jest.mock('../../services/journalSubscriberBackupHistory', () => ({listSubscriberBackups: jest.fn().mockResolvedValue([])}));
 jest.mock('../../services/journalCloudEntitlementService', () => ({
+  readJournalCloudBackupAccess: (owner: string) => mockAccess(owner),
   restoreJournalCloudServerAccess: (owner: string) => mockVerify(owner),
 }));
 const mockPurchase = jest.fn();
@@ -313,5 +316,23 @@ it('clears backup history when the paired owner signs out and hides it from ordi
   } finally {
     mockAuth.mockReturnValue({user: null});
     jest.dontMock('../../dev/prepareSignedPractice');
+  }
+});
+
+
+it('offers verified subscribers their backup history during ordinary expiry recovery', async () => {
+  mockSettings.JOURNAL_CLOUD_PRODUCTION_RESTORE = true;
+  mockAuth.mockReturnValue({user: {id: 'returning-owner', email_confirmed_at: 'confirmed'}});
+  mockAccess.mockResolvedValueOnce('recovery_only');
+  try {
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByText('View recent backups'));
+    expect(await page.findByText('No cloud backups have been saved yet.')).toBeTruthy();
+    mockAuth.mockReturnValue({user: null});
+    page.rerender(<JournalCloudScreen />);
+    expect(page.queryByText('Recent cloud backups')).toBeNull();
+  } finally {
+    mockSettings.JOURNAL_CLOUD_PRODUCTION_RESTORE = false;
+    mockAuth.mockReturnValue({user: null});
   }
 });

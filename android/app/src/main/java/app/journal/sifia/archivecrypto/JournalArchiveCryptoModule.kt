@@ -416,6 +416,58 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
 
   private external fun nativeCloudPractice(directory: String, recoveryCode: String, encoded: String, creating: Boolean): String?
 
+  private fun deviceProof(alias: String, create: Boolean, bytes: ByteArray, message: String, promise: Promise) {
+    val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    if (!store.containsAlias(alias)) {
+      check(create)
+      val spec = android.security.keystore.KeyGenParameterSpec.Builder(alias,
+        android.security.keystore.KeyProperties.PURPOSE_SIGN)
+        .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
+        .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256).build()
+      java.security.KeyPairGenerator.getInstance("EC", "AndroidKeyStore").apply {
+        initialize(spec)
+        generateKeyPair()
+      }
+    }
+    val pub = store.getCertificate(alias).publicKey as java.security.interfaces.ECPublicKey
+    fun coordinate(value: java.math.BigInteger): ByteArray {
+      val bigEndian = value.toByteArray()
+      val offset = if (bigEndian.size == 33 && bigEndian[0] == 0.toByte()) 1 else 0
+      val length = bigEndian.size - offset
+      require(length in 1..32)
+      return ByteArray(32).also { bigEndian.copyInto(it, 32 - length, offset) }
+    }
+    val raw = byteArrayOf(4) + coordinate(pub.w.affineX) + coordinate(pub.w.affineY)
+    val signature = if (message.isEmpty()) byteArrayOf() else java.security.Signature.getInstance("SHA256withECDSA").run {
+      initSign(store.getKey(alias, null) as java.security.PrivateKey)
+      update(message.toByteArray(Charsets.UTF_8))
+      sign()
+    }
+    val sha = java.security.MessageDigest.getInstance("SHA-256")
+    fun hex(data: ByteArray) = data.joinToString("") { "%02x".format(it) }
+    promise.resolve(Arguments.createMap().apply {
+      putString("publicKeyHex", hex(raw))
+      putString("fingerprint", hex(sha.digest(raw)))
+      putString("digest", hex(sha.digest(bytes)))
+      putString("signatureDer", hex(signature))
+    })
+  }
+
+  override fun subscriberHistoryProof(ownerId: String, audience: String, challengeId: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        require(java.util.UUID.fromString(ownerId).toString() == ownerId)
+        require(audience.matches(Regex("[a-z0-9-]{1,100}")))
+        require(challengeId.isEmpty() || java.util.UUID.fromString(challengeId).toString() == challengeId)
+        val message = if (challengeId.isEmpty()) "" else
+          """["journal-cloud/subscriber-history/v1","$audience","$ownerId","$challengeId"]"""
+        deviceProof("app.journal.sifia.cloud.device.v1.$ownerId", false, byteArrayOf(), message, promise)
+      } catch (_: Exception) {
+        promise.reject("PROOF_KEY", "Could not access the device key for backup history.")
+      }
+    }
+  }
+
   override fun practiceDeviceProof(ownerId: String, ciphertext: String, message: String, promise: Promise) {
     cryptoExecutor.execute {
       try {
@@ -434,39 +486,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
         val bytes = android.util.Base64.decode(ciphertext, android.util.Base64.DEFAULT)
         require(bytes.size <= maxBytes && (bytes.isNotEmpty() || message.isEmpty() || withoutArchive))
         val alias = "app.journal.sifia.qa.prepare.v1.$ownerId"
-        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        if (!store.containsAlias(alias)) {
-          val spec = android.security.keystore.KeyGenParameterSpec.Builder(alias,
-            android.security.keystore.KeyProperties.PURPOSE_SIGN)
-            .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
-            .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256).build()
-          java.security.KeyPairGenerator.getInstance("EC", "AndroidKeyStore").apply {
-            initialize(spec)
-            generateKeyPair()
-          }
-        }
-        val pub = store.getCertificate(alias).publicKey as java.security.interfaces.ECPublicKey
-        fun coordinate(value: java.math.BigInteger): ByteArray {
-          val bigEndian = value.toByteArray()
-          val offset = if (bigEndian.size == 33 && bigEndian[0] == 0.toByte()) 1 else 0
-          val length = bigEndian.size - offset
-          require(length in 1..32)
-          return ByteArray(32).also { bigEndian.copyInto(it, 32 - length, offset) }
-        }
-        val raw = byteArrayOf(4) + coordinate(pub.w.affineX) + coordinate(pub.w.affineY)
-        val signature = if (message.isEmpty()) byteArrayOf() else java.security.Signature.getInstance("SHA256withECDSA").run {
-          initSign(store.getKey(alias, null) as java.security.PrivateKey)
-          update(message.toByteArray(Charsets.UTF_8))
-          sign()
-        }
-        val sha = java.security.MessageDigest.getInstance("SHA-256")
-        fun hex(data: ByteArray) = data.joinToString("") { "%02x".format(it) }
-        promise.resolve(Arguments.createMap().apply {
-          putString("publicKeyHex", hex(raw))
-          putString("fingerprint", hex(sha.digest(raw)))
-          putString("digest", hex(sha.digest(bytes)))
-          putString("signatureDer", hex(signature))
-        })
+        deviceProof(alias, true, bytes, message, promise)
       } catch (_: Exception) {
         promise.reject("PROOF_FAILED", "Could not use the device practice key.")
       }

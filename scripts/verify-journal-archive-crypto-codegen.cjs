@@ -53,6 +53,8 @@ try {
         const ios = fs.readFileSync(requiredFiles.ios, 'utf8');
         const iosProvider = fs.readFileSync(requiredFiles.iosProvider, 'utf8');
         const assertions = {
+          androidSubscriberHistory: android.includes('void subscriberHistoryProof('),
+          iosSubscriberHistory: ios.includes('subscriberHistoryProof:(NSString *)ownerId'),
           androidModuleName: android.includes('public static final String NAME = "JournalArchiveCrypto"'),
           androidProviderEvidence: android.includes('void getProviderEvidence(Promise promise)'),
           androidSyntheticSelfTest: android.includes('void runSyntheticSelfTest(Promise promise)'),

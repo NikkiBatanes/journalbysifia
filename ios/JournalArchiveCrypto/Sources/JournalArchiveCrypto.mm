@@ -877,6 +877,60 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 #endif
 }
 
+static void DeviceProof(NSString *alias, BOOL create, NSData *bytes, NSString *message,
+    RCTPromiseResolveBlock resolve, RCTPromiseRejectBlock reject) {
+  NSData *tag = [alias dataUsingEncoding:NSUTF8StringEncoding];
+  NSDictionary *query = @{(__bridge id)kSecClass:(__bridge id)kSecClassKey,
+    (__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+    (__bridge id)kSecAttrKeyClass:(__bridge id)kSecAttrKeyClassPrivate,
+    (__bridge id)kSecAttrApplicationTag:tag, (__bridge id)kSecReturnRef:@YES};
+  CFTypeRef found = NULL;
+  OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &found);
+  SecKeyRef key = (SecKeyRef)found;
+  if (create && status == errSecItemNotFound) {
+    NSDictionary *attrs = @{(__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+      (__bridge id)kSecAttrKeySizeInBits:@256, (__bridge id)kSecPrivateKeyAttrs:@{
+        (__bridge id)kSecAttrApplicationTag:tag, (__bridge id)kSecAttrIsPermanent:@YES,
+        (__bridge id)kSecAttrIsExtractable:@NO,
+        (__bridge id)kSecAttrAccessible:(__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly}};
+    key = SecKeyCreateRandomKey((__bridge CFDictionaryRef)attrs, NULL);
+  }
+  if (!key) { reject(@"PROOF_KEY", @"Could not access the device key.", nil); return; }
+  SecKeyRef pub = SecKeyCopyPublicKey(key);
+  NSData *raw = pub ? CFBridgingRelease(SecKeyCopyExternalRepresentation(pub, NULL)) : nil;
+  if (pub) CFRelease(pub);
+  NSData *signature = message.length ? CFBridgingRelease(SecKeyCreateSignature(key,
+    kSecKeyAlgorithmECDSASignatureMessageX962SHA256, (__bridge CFDataRef)[message dataUsingEncoding:NSUTF8StringEncoding], NULL)) : [NSData data];
+  CFRelease(key);
+  if (raw.length != 65 || !signature) { reject(@"PROOF_SIGN", @"Device signing failed.", nil); return; }
+  auto hex = [](NSData *data) -> NSString * {
+    std::vector<char> out(2 * data.length + 1);
+    if (data.length) sodium_bin2hex(out.data(),out.size(),(const unsigned char *)data.bytes,data.length);
+    return [NSString stringWithUTF8String:out.data()];
+  };
+  auto digest = [](NSData *data) -> NSData * {
+    unsigned char hash[crypto_hash_sha256_BYTES];
+    crypto_hash_sha256(hash,data.length ? (const unsigned char *)data.bytes : (const unsigned char *)"",data.length);
+    return [NSData dataWithBytes:hash length:sizeof(hash)];
+  };
+  resolve(@{@"publicKeyHex":hex(raw),@"fingerprint":hex(digest(raw)),@"digest":hex(digest(bytes)),@"signatureDer":hex(signature)});
+}
+
+- (void)subscriberHistoryProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"];
+    if (![[NSUUID alloc] initWithUUIDString:ownerId] || ![ownerId isEqualToString:ownerId.lowercaseString] ||
+        !audience.length || audience.length > 100 || [audience rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound ||
+        (challengeId.length && ![[NSUUID alloc] initWithUUIDString:challengeId])) {
+      reject(@"PROOF_INPUT", @"Invalid backup history request.", nil);
+      return;
+    }
+    NSString *message = challengeId.length ? [NSString stringWithFormat:@"[\"journal-cloud/subscriber-history/v1\",\"%@\",\"%@\",\"%@\"]", audience, ownerId, challengeId] : @"";
+    DeviceProof([@"app.journal.sifia.cloud.device.v1." stringByAppendingString:ownerId], NO,
+      [NSData data], message, resolve, reject);
+  });
+}
+
 // Dedicated to the developer rehearsal. Never export the private key.
 - (void)practiceDeviceProof:(NSString *)ownerId ciphertext:(NSString *)ciphertext message:(NSString *)message resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
 #if DEBUG
@@ -896,41 +950,8 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
       reject(@"PROOF_INPUT", @"Invalid practice request.", nil);
       return;
     }
-    NSData *tag = [[@"app.journal.sifia.qa.prepare.v1." stringByAppendingString:ownerId] dataUsingEncoding:NSUTF8StringEncoding];
-    NSDictionary *query = @{(__bridge id)kSecClass:(__bridge id)kSecClassKey,
-      (__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
-      (__bridge id)kSecAttrKeyClass:(__bridge id)kSecAttrKeyClassPrivate,
-      (__bridge id)kSecAttrApplicationTag:tag, (__bridge id)kSecReturnRef:@YES};
-    CFTypeRef found = NULL;
-    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &found);
-    SecKeyRef key = (SecKeyRef)found;
-    if (status == errSecItemNotFound) {
-      NSDictionary *attrs = @{(__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
-        (__bridge id)kSecAttrKeySizeInBits:@256, (__bridge id)kSecPrivateKeyAttrs:@{
-          (__bridge id)kSecAttrApplicationTag:tag, (__bridge id)kSecAttrIsPermanent:@YES,
-          (__bridge id)kSecAttrIsExtractable:@NO,
-          (__bridge id)kSecAttrAccessible:(__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly}};
-      key = SecKeyCreateRandomKey((__bridge CFDictionaryRef)attrs, NULL);
-    }
-    if (!key) { reject(@"PROOF_KEY", @"Could not access the device practice key.", nil); return; }
-    SecKeyRef pub = SecKeyCopyPublicKey(key);
-    NSData *raw = pub ? CFBridgingRelease(SecKeyCopyExternalRepresentation(pub, NULL)) : nil;
-    if (pub) CFRelease(pub);
-    NSData *signature = message.length ? CFBridgingRelease(SecKeyCreateSignature(key,
-      kSecKeyAlgorithmECDSASignatureMessageX962SHA256, (__bridge CFDataRef)[message dataUsingEncoding:NSUTF8StringEncoding], NULL)) : [NSData data];
-    CFRelease(key);
-    if (raw.length != 65 || !signature) { reject(@"PROOF_SIGN", @"Device signing failed.", nil); return; }
-    auto hex = [](NSData *data) -> NSString * {
-      std::vector<char> out(2 * data.length + 1);
-      if (data.length) sodium_bin2hex(out.data(),out.size(),(const unsigned char *)data.bytes,data.length);
-      return [NSString stringWithUTF8String:out.data()];
-    };
-    auto digest = [](NSData *data) -> NSData * {
-      unsigned char hash[crypto_hash_sha256_BYTES];
-      crypto_hash_sha256(hash,data.length ? (const unsigned char *)data.bytes : (const unsigned char *)"",data.length);
-      return [NSData dataWithBytes:hash length:sizeof(hash)];
-    };
-    resolve(@{@"publicKeyHex":hex(raw),@"fingerprint":hex(digest(raw)),@"digest":hex(digest(bytes)),@"signatureDer":hex(signature)});
+    DeviceProof([@"app.journal.sifia.qa.prepare.v1." stringByAppendingString:ownerId], YES,
+      bytes, message, resolve, reject);
   });
 #else
   reject(@"JOURNAL_TRANSFER_DISABLED", @"Development build required", nil);
