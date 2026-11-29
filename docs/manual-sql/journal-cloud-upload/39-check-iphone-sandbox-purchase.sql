@@ -12,7 +12,7 @@ SELECT jsonb_build_object(
   'qa_account_found', EXISTS (SELECT 1 FROM qa),
   'sandbox_events', COALESCE((SELECT jsonb_agg(jsonb_build_object(
     'type', event_type, 'product', product_id, 'disposition', disposition,
-    'active_at_processing', authoritative_active
+    'active_at_processing', authoritative_active, 'received_at', received_at
   ) ORDER BY received_at) FROM events), '[]'::jsonb),
   'sandbox_source_active', (SELECT s.authoritative_active
     FROM public.journal_cloud_entitlement_sources s JOIN qa ON qa.id = s.owner_user_id

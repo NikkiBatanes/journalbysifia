@@ -1,6 +1,6 @@
 // One synthetic journal entry with an optional PNG in the existing encrypted local snapshot format.
 #pragma once
-#include "PracticeVaultRecovery.hpp"
+#include "VaultSnapshot.hpp"
 #include "LocalRestoreCursor.hpp"
 #include "SyntheticTransfer.hpp"
 
@@ -104,28 +104,9 @@ inline std::string vaultSnapshot(const std::string &ownerId, const std::string &
     const std::string &encoded, const std::string &directory, bool creating) {
   using namespace journal_vault_recovery;
   requireRecovery(sodium_init() >= 0 && (creating == encoded.empty()));
-  VaultIdentity identity{{}, {}, 1};
-  Uuid snapshot{};
-  decodeHex(ownerId, identity.owner);
-  decodeHex(vaultId, identity.vault);
-  decodeHex(snapshotId, snapshot);
-  SecretKey recovery, vault, snapshotDomain;
-  Envelope envelope{};
-  decodeHex(code, recovery.bytes);
-  decodeHex(wrapped, envelope);
-  requireRecovery(unwrap(identity, envelope.data(), envelope.size(), recovery, vault));
-  derivePracticeKey(vault, "JnlSnp01", snapshotDomain);
-  SecretKey derived;
-  constexpr size_t secretSize = 16; // The snapshot format accepts 128-bit hex secrets.
-  requireRecovery(crypto_generichash(derived.bytes.data(), secretSize, snapshot.data(), snapshot.size(),
-    snapshotDomain.bytes.data(), snapshotDomain.bytes.size()) == 0);
-  std::string archiveCode(secretSize * 2 + 1, '\0');
-  sodium_bin2hex(archiveCode.data(), archiveCode.size(), derived.bytes.data(), secretSize);
-  archiveCode.pop_back();
-  struct ClearArchiveCode {
-    std::string &code;
-    ~ClearArchiveCode() { sodium_memzero(code.data(), code.size()); }
-  } cleanup{archiveCode};
-  return creating ? prepare(archiveCode, directory) : recover(archiveCode, encoded, directory);
+  return journal_cloud_snapshot::withArchiveCode(ownerId, vaultId, code, wrapped, snapshotId,
+    [&](const std::string &archiveCode) {
+      return creating ? prepare(archiveCode, directory) : recover(archiveCode, encoded, directory);
+    });
 }
 } // namespace journal_cloud_practice

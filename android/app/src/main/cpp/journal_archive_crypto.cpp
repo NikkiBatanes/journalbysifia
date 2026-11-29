@@ -502,6 +502,44 @@ static std::string readPracticeHex(JNIEnv *env, jstring value, size_t limit) {
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativePracticeVaultFile(
+    JNIEnv *env, jobject, jstring directory, jstring value, jboolean downloading) {
+  try {
+    const auto dir = readPracticeHex(env, directory, 4096);
+    const auto result = downloading
+      ? journal_cloud_snapshot::stagePracticeDownload(dir, readPracticeHex(env, value, journal_cloud_snapshot::encodedLimit))
+      : journal_cloud_snapshot::encodePracticeFile(dir, readPracticeHex(env, value, 64));
+    return env->NewStringUTF(result.c_str());
+  } catch (const std::exception &) { return nullptr; }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativeVaultSnapshot(
+    JNIEnv *env, jobject, jstring directory, jstring base, jstring owner, jstring vault,
+    jstring code, jstring wrapped, jstring snapshot, jbyteArray manifest, jstring sourcesOrName, jboolean prepareImport) {
+  try {
+    const auto dir = readPracticeHex(env, directory, 4096);
+    auto result = journal_cloud_snapshot::withArchiveCode(readPracticeHex(env, owner, 32), readPracticeHex(env, vault, 32),
+      readPracticeHex(env, code, 64), readPracticeHex(env, wrapped, 146), readPracticeHex(env, snapshot, 32),
+      [&](const std::string &secret) {
+        if (!manifest) return journal_cloud_snapshot::preview(dir, readPracticeHex(env, sourcesOrName, 64), secret, prepareImport);
+        const auto size = env->GetArrayLength(manifest);
+        journal_snapshot::check(size > 0 && static_cast<size_t>(size) <= journal_snapshot::maxManifest);
+        journal_media::ClearBytes bytes(size);
+        env->GetByteArrayRegion(manifest, 0, size, reinterpret_cast<jbyte *>(bytes.data()));
+        journal_snapshot::check(!env->ExceptionCheck());
+        const auto sources = journal_snapshot::sourcesFrom(readPracticeHex(env, sourcesOrName, 42000000), readPracticeHex(env, base, 4096));
+        return journal_cloud_snapshot::stage(dir, secret,
+          std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()), sources, "rn_image_picker_lib_temp_");
+      });
+    auto output = env->NewByteArray(static_cast<jsize>(result.size()));
+    if (output) env->SetByteArrayRegion(output, 0, static_cast<jsize>(result.size()), reinterpret_cast<const jbyte *>(result.data()));
+    sodium_memzero(result.data(), result.size());
+    return output;
+  } catch (const std::exception &) { return nullptr; }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativePracticeVaultRecovery(
     JNIEnv *env, jobject, jstring vaultId, jstring recoveryCode, jstring wrapped, jboolean creating) {
   try {
@@ -531,6 +569,18 @@ Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativePracticeRe
   try {
     auto result = journal_vault_recovery::practiceRecoveryProof(readPracticeHex(env, ownerId, 32),
       readPracticeHex(env, vaultId, 32), readPracticeHex(env, code, 64), readPracticeHex(env, message, 512));
+    return env->NewStringUTF(result.c_str());
+  } catch (const std::exception &) {
+    return nullptr;
+  }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativeWrapPracticeVaultForDevice(
+    JNIEnv *env, jobject, jstring ownerId, jstring vaultId, jstring recoveryCode, jstring wrapped) {
+  try {
+    auto result = journal_vault_recovery::wrapPracticeVaultForDevice(readPracticeHex(env, ownerId, 32), readPracticeHex(env, vaultId, 32), readPracticeHex(env, recoveryCode, 64),
+      readPracticeHex(env, wrapped, 2 * journal_vault_recovery::Envelope{}.size()));
     return env->NewStringUTF(result.c_str());
   } catch (const std::exception &) {
     return nullptr;

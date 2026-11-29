@@ -250,8 +250,8 @@ export default function RootStackNavigator({
         component={JournalCloudScreen as React.ComponentType}
         options={{
           headerShown: false,
-          presentation: 'card',
-          animation: 'slide_from_right',
+          presentation: 'fullScreenModal',
+          animation: 'slide_from_bottom',
           contentStyle: {backgroundColor: Colors.lightBackground},
         }}
       />

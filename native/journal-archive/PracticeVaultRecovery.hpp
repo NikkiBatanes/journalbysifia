@@ -140,6 +140,23 @@ inline std::string practiceRecovery(const std::string &vaultId, const std::strin
   return practiceRecoveryForIdentity(identity, code, wrapped, creating, true);
 }
 
+// Return an independent installation credential. The recovery secret is only used
+// to authenticate and open the existing envelope and never enters the result.
+inline std::string wrapPracticeVaultForDevice(const std::string &owner, const std::string &vaultId,
+    const std::string &code, const std::string &wrapped) {
+  requireRecovery(sodium_init() >= 0);
+  VaultIdentity identity{{}, {}, 1};
+  decodeHex(owner, identity.owner);
+  decodeHex(vaultId, identity.vault);
+  SecretKey recovery, vault, device;
+  Envelope envelope{};
+  decodeHex(code, recovery.bytes);
+  decodeHex(wrapped, envelope);
+  requireRecovery(unwrap(identity, envelope.data(), envelope.size(), recovery, vault));
+  randombytes_buf(device.bytes.data(), device.bytes.size());
+  return encodeHex(device.bytes) + ":" + encodeHex(wrap(identity, vault, device));
+}
+
 inline std::string practiceAccountRecovery(const std::string &ownerId, const std::string &vaultId,
     const std::string &code, const std::string &wrapped, bool creating) {
   VaultIdentity identity{{}, {}, 1};

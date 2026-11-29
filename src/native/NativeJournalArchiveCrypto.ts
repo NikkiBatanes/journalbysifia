@@ -75,6 +75,12 @@ export interface Spec extends TurboModule {
   saveLocalSnapshot(recoveryCode: string, manifest: string, sources: string): Promise<string>;
   readLocalRestoreFrame(token: string, discard: boolean): Promise<string>;
   openLocalSnapshot(recoveryCode: string): Promise<string>;
+  encodePracticeVaultFile(fileName: string): Promise<string>;
+  stagePracticeVaultDownload(ciphertext: string): Promise<string>;
+  discardVaultSnapshot(fileName: string): Promise<boolean>;
+  stageVaultSnapshot(owner: string, vault: string, code: string, wrapped: string, snapshot: string, manifest: string, sources: string): Promise<string>;
+  previewVaultSnapshot(owner: string, vault: string, code: string, wrapped: string, snapshot: string, fileName: string): Promise<string>;
+  prepareVaultSnapshotImport(owner: string, vault: string, code: string, wrapped: string, snapshot: string, fileName: string): Promise<string>;
   verifyLocalSnapshot(manifest: string, sources: string): Promise<boolean>;
   describeLocalPickerPhoto(uri: string, remainingBytes: number): Promise<string>;
   inspectLocalPickerPhoto(uri: string, remainingBytes: number): Promise<number>;
@@ -98,6 +104,7 @@ export interface Spec extends TurboModule {
   practiceRecoveryVerifier(ownerId: string, vaultId: string, code: string): Promise<string>;
   practiceRecoverySignature(ownerId: string, vaultId: string, code: string, message: string): Promise<string>;
   practiceVaultSnapshot(ownerId: string, vaultId: string, code: string, wrapped: string, snapshotId: string, encoded: string, creating: boolean): Promise<string>;
+  wrapPracticeVaultForDevice(ownerId: string, vaultId: string, code: string, wrapped: string): Promise<string>;
   practiceAccountVaultRecovery(ownerId: string, vaultId: string, code: string, wrapped: string, creating: boolean): Promise<string>;
   openPracticeVaultEntry(vaultId: string, secret: string, wrapped: string, entry: string, importing: boolean): Promise<string>;
   cloudPracticeSnapshot(recoveryCode: string, encoded: string, creating: boolean): Promise<string>;

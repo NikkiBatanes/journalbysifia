@@ -1,7 +1,8 @@
-import {toJournalCloudServerEntitlement} from '../journalCloudEntitlementService';
+import {restoreJournalCloudServerAccess, toJournalCloudServerEntitlement} from '../journalCloudEntitlementService';
 
+import {supabase} from '../supabaseClient';
 jest.mock('../supabaseClient', () => ({
-  supabase: {},
+  supabase: {auth: {getSession: jest.fn(), getUser: jest.fn()}, functions: {invoke: jest.fn()}, from: jest.fn(), rpc: jest.fn()},
 }));
 
 describe('Journal Cloud server entitlement projection', () => {
@@ -57,5 +58,51 @@ describe('Journal Cloud server entitlement projection', () => {
         now,
       ).serverAuthorized,
     ).toBe(false);
+  });
+});
+
+
+describe('restoring server access', () => {
+  const cloud = supabase as unknown as {
+    auth: {getSession: jest.Mock; getUser: jest.Mock}; functions: {invoke: jest.Mock}; from: jest.Mock; rpc: jest.Mock;
+  };
+  beforeEach(() => {
+    jest.resetAllMocks();
+    cloud.auth.getSession.mockResolvedValue({data: {session: {access_token: 'test-session', user: {id: 'owner'}}}});
+    cloud.auth.getUser.mockResolvedValue({data: {user: {id: 'owner'}}});
+  });
+  it.each([
+    ['existing_records', false, 'inactive'],
+    ['recovered', true, 'active'],
+  ])('uses the server eligibility result after %s', async (status, allowed, expected) => {
+    cloud.functions.invoke.mockResolvedValue({data: {status}});
+    const setHeader = jest.fn().mockResolvedValue({data: allowed});
+    cloud.rpc.mockReturnValue({setHeader});
+    expect(await restoreJournalCloudServerAccess('owner')).toBe(expected);
+    expect(cloud.rpc).toHaveBeenCalledWith('journal_cloud_has_upload_entitlement');
+    expect(setHeader).toHaveBeenCalledWith('Authorization', 'Bearer test-session');
+    expect(cloud.from).not.toHaveBeenCalled();
+    expect(cloud.functions.invoke).toHaveBeenCalledWith('journal-cloud-restore-first-purchase', {
+      headers: {Authorization: 'Bearer test-session'},
+    });
+  });
+  it.each([{data: null}, {data: false, error: new Error('offline')}])(
+    'leaves the decision unresolved when the server check fails', async response => {
+      cloud.functions.invoke.mockResolvedValue({data: {status: 'existing_records'}});
+      cloud.rpc.mockReturnValue({setHeader: jest.fn().mockResolvedValue(response)});
+      await expect(restoreJournalCloudServerAccess('owner')).rejects.toThrow();
+    },
+  );
+  it('stops a restore before sending a request under a different session', async () => {
+    await expect(restoreJournalCloudServerAccess('other')).rejects.toThrow('account changed');
+    expect(cloud.functions.invoke).not.toHaveBeenCalled();
+  });
+  it('stops before reading a grant when the owner switches during verification', async () => {
+    cloud.functions.invoke.mockResolvedValue({data: {status: 'recovered'}});
+    cloud.auth.getSession
+      .mockResolvedValueOnce({data: {session: {access_token: 'test-session', user: {id: 'owner'}}}})
+      .mockResolvedValueOnce({data: {session: {access_token: 'other-session', user: {id: 'other'}}}});
+    await expect(restoreJournalCloudServerAccess('owner')).rejects.toThrow('account changed');
+    expect(cloud.rpc).not.toHaveBeenCalled();
   });
 });

@@ -14,7 +14,7 @@ import {beginSampleComparison, restoreSharedPhotoTransfer} from '../journalShare
 
 jest.mock('react-native-keychain', () => ({getGenericPassword: jest.fn()}));
 jest.mock('../readPracticePhotoReflection', () => ({reopenPracticePhotoReflection: jest.fn()}));
-jest.mock('uuid', () => ({v4: require('node:crypto').randomUUID}));
+jest.mock('uuid', () => ({v5: jest.requireActual(require('node:path').resolve(require.resolve('uuid/package.json'), '../dist/cjs/v5.js')).default, v4: require('node:crypto').randomUUID}));
 jest.mock('../../native/NativeJournalArchiveCrypto', () => ({__esModule: true, default: {restoreManagedPhotos: jest.fn(), accessManagedPhoto: jest.fn(), saveLocalSnapshot: jest.fn(), openLocalSnapshot: jest.fn(), verifyLocalSnapshot: jest.fn(), describeLocalPickerPhoto: jest.fn(), inspectLocalPickerPhoto: jest.fn(), saveInventorySample: jest.fn(), chooseSampleBackupFile: jest.fn(), finishSampleRestorePreview: jest.fn()}}));
 jest.mock('../journalSharedPhotoTransferProbe', () => ({restoreSharedPhotoTransfer: jest.fn(), beginSampleComparison: jest.fn()}));
 jest.mock('../journalStagedBackup', () => ({planInventorySample: jest.fn()}));
@@ -499,6 +499,69 @@ it('saves only after code confirmation and verifies the selected document withou
   expect(screen.queryByText('Backup contents')).toBeNull();
   expect(AsyncStorage.setItem).not.toHaveBeenCalled();
   expect(screen.queryByText(/Private 🙏/)).toBeNull();
+});
+
+it('compares a single cloud note without opening unrelated photos and still detects a local edit', async () => {
+  const {rows} = useRestoreTestStorage();
+  const {createLocalReflection} = require('../../storage/reflectionStorage') as typeof import('../../storage/reflectionStorage');
+  const day = '2026-11-29';
+  const note = await createLocalReflection({type: 'sermon', selected_date: day, title: 'Selected', content: 'Original'});
+  const backup = await createJournalBackup(day + 'T12:00:00Z');
+  const describe = jest.fn(async () => '-2');
+  const json = JSON.stringify(await prepareJournalPhotoManifest(backup, describe));
+  const size = Buffer.byteLength(json);
+  const document = JSON.stringify({photos: [], manifestByteLength: size, containerByteLength: size + 1000}) + '\n' + json;
+  await createLocalReflection({type: 'sermon', selected_date: day, title: 'Other', content: JSON.stringify({
+    blocks: [{id: 'old', kind: 'photo', uri: 'file:///old-picker/missing.png'}],
+  })});
+  const compare = () => compareLocalSnapshotResult(document, describe, false, 'saved-session-note');
+  expect((await compare()).groups.matching).toHaveLength(1);
+  const key = backup.inventory.recordLocations.reflectionRecords[0].key;
+  rows.set(key, JSON.stringify({...note, content: 'Edited here'}));
+  expect((await compare()).groups.review).toHaveLength(1);
+  expect(describe).not.toHaveBeenCalled();
+});
+
+it.each(['edited', 'deleted'])('keeps an %s original intact when recovering an older note and photo as a copy', async state => {
+  const {rows} = useRestoreTestStorage();
+  const {createLocalReflection, updateLocalReflection, deleteLocalReflection, getLocalReflections} =
+    require('../../storage/reflectionStorage') as typeof import('../../storage/reflectionStorage');
+  const day = '2026-11-29';
+  const photo = 'file:///picked/old.png';
+  const content = JSON.stringify({blocks: [{id: 'photo', kind: 'photo', uri: photo}]});
+  const note = await createLocalReflection({type: 'sermon', selected_date: day, title: 'Original', content});
+  const backup = await createJournalBackup(day + 'T12:00:00Z');
+  const key = backup.inventory.recordLocations.reflectionRecords[0].key;
+  const digest = 'b'.repeat(64);
+  const describe = jest.fn(async () => '68:' + digest);
+  const manifest = await prepareJournalPhotoManifest(backup, describe);
+  const json = JSON.stringify(manifest);
+  const document = JSON.stringify({photos: [[68, digest]], manifestByteLength: Buffer.byteLength(json),
+    containerByteLength: Buffer.byteLength(json) + 1000, mediaRestoreToken: previewId}) + '\n' + json;
+  if (state === 'deleted') await deleteLocalReflection(note.id, 'sermon', day);
+  else await updateLocalReflection({...note, title: 'Later title'});
+  const originalRecord = rows.get(key);
+  require('react-native-keychain').getGenericPassword.mockResolvedValue({password: 'f'.repeat(64)});
+  jest.mocked(archive.restoreManagedPhotos).mockResolvedValue(true);
+  jest.mocked(archive.accessManagedPhoto).mockResolvedValue('file:///restored/copy.png');
+  const compare = () => compareLocalSnapshotResult(document, describe, false, 'saved-session-note-copy');
+  const first = await compare();
+  expect(first.count).toBe(1);
+  await first.confirm();
+  const notes = await getLocalReflections('sermon', day);
+  expect(notes).toHaveLength(state === 'deleted' ? 1 : 2);
+  const copy = notes.find(item => item.id !== note.id)!;
+  expect(copy.title).toBe('Original (recovered copy)');
+  const photoRef = JSON.parse(copy.content).blocks[0].uri;
+  expect(photoRef).toMatch(/^journal-photo:\/\//);
+  const leaf = photoRef.slice('journal-photo://'.length);
+  expect(leaf).not.toBe(manifest.assets[0].assetId + '.png');
+  expect(archive.restoreManagedPhotos).toHaveBeenCalledWith(previewId, 'f'.repeat(64), ['68', digest, leaf].join('\t'));
+  expect(await compare()).toMatchObject({count: 0, groups: {matching: [{id: copy.id}]}});
+  await updateLocalReflection({...copy, title: 'My edited copy'});
+  expect(await compare()).toMatchObject({count: 0, groups: {review: [{id: copy.id}]}});
+  expect(rows.get(key)).toBe(originalRecord);
+  expect(archive.restoreManagedPhotos).toHaveBeenCalledTimes(1);
 });
 
 it('restores missing Session Notes with verified device photos and keeps the note intact on failure or retry', async () => {

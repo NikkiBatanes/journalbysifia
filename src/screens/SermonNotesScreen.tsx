@@ -1,3 +1,4 @@
+import {isSavedNotePracticeAccount} from '../dev/savedNotePracticeAccount';
 import {isManagedJournalPhoto, resolveJournalPhoto} from '../storage/journalManagedPhoto';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
@@ -35,6 +36,7 @@ import ThemedText from '../components/common/ThemedText';
 import {useScroll} from '../context/ScrollContext';
 import {useAuth} from '../context/IndustryStandardAuthContext';
 import {
+  type LocalReflectionEntry,
   createLocalReflection,
   deleteLocalReflection,
   getLocalReflection,
@@ -1833,47 +1835,33 @@ const SermonNotesScreen = ({navigation, route}: any) => {
       const fallbackTitle =
         title.trim() || sessionNoteTypeLabel(sessionNoteType);
       let persistedReflectionId = savedReflectionId;
-      if (savedReflectionId) {
-        const existing = await getLocalReflection(
-          savedReflectionId,
-          'sermon',
-          selectedDate,
-        );
-        if (existing) {
-          const updated = await updateLocalReflection({
-            ...existing,
-            title: fallbackTitle,
-            content,
-            metadata,
-          });
-          setSavedReflectionId(updated.id);
-          persistedReflectionId = updated.id;
-        } else {
-          const created = await createLocalReflection({
-            title: fallbackTitle,
-            content,
-            type: 'sermon',
-            source: 'sermon_notes',
-            tags: ['sermon'],
-            selected_date: selectedDate,
-            metadata,
-          });
-          setSavedReflectionId(created.id);
-          persistedReflectionId = created.id;
+      const practiceOwner = __DEV__ && user && isSavedNotePracticeAccount(user) ? user.id : null;
+      let queueFailed = false;
+      const preparePracticeBackup = async (next: LocalReflectionEntry) => {
+        if (!practiceOwner) return;
+        try {
+          const queue = await import('../dev/savedNoteEditQueue');
+          if (next.version === 1) await queue.prepareNewSavedNote(practiceOwner, next);
+          else await queue.prepareSavedNoteEdit(practiceOwner, next);
+        } catch {
+          queueFailed = true;
         }
+      };
+      const existing = savedReflectionId
+        ? await getLocalReflection(savedReflectionId, 'sermon', selectedDate)
+        : null;
+      let savedNote: LocalReflectionEntry;
+      if (existing) {
+        const edit = {...existing, title: fallbackTitle, content, metadata};
+        savedNote = practiceOwner ? await updateLocalReflection(edit, preparePracticeBackup) : await updateLocalReflection(edit);
       } else {
-        const created = await createLocalReflection({
-          title: fallbackTitle,
-          content,
-          type: 'sermon',
-          source: 'sermon_notes',
-          tags: ['sermon'],
-          selected_date: selectedDate,
-          metadata,
-        });
-        setSavedReflectionId(created.id);
-        persistedReflectionId = created.id;
+        const draft = {title: fallbackTitle, content, type: 'sermon', source: 'sermon_notes',
+          tags: ['sermon'], selected_date: selectedDate, metadata};
+        savedNote = practiceOwner ? await createLocalReflection(draft, preparePracticeBackup) : await createLocalReflection(draft);
       }
+      if (queueFailed) Alert.alert('Saved on this device', 'Open Journal Cloud to back up this note manually.');
+      setSavedReflectionId(savedNote.id);
+      persistedReflectionId = savedNote.id;
       if (markComplete) {
         draftAutosaveEnabledRef.current = false;
         latestDraftRef.current = null;

@@ -6,13 +6,15 @@ interface RevenueCatEntitlementReference {
 
 interface RevenueCatSubscription {
   id?: unknown;
+  customer_id?: unknown;
+  original_customer_id?: unknown;
   gives_access?: unknown;
   store?: unknown;
   status?: unknown;
   environment?: unknown;
   current_period_ends_at?: unknown;
   ends_at?: unknown;
-  entitlements?: {items?: unknown} | null;
+  entitlements?: {items?: unknown; next_page?: unknown} | null;
 }
 
 interface RevenueCatSubscriptionList {
@@ -35,18 +37,23 @@ export class RevenueCatApiError extends Error {
   }
 }
 
-const readExpiration = (subscription: RevenueCatSubscription): number | null => {
+const readExpiration = (subscription: RevenueCatSubscription, useEarlierEnd = false): number | null => {
   const candidates = [subscription.current_period_ends_at, subscription.ends_at]
     .filter((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
-  return candidates.length > 0 ? Math.max(...candidates) : null;
+  if (!candidates.length) return null;
+  return useEarlierEnd ? Math.min(...candidates) : Math.max(...candidates);
 };
 
 const hasJournalCloudEntitlement = (subscription: RevenueCatSubscription): boolean => {
   const items = subscription.entitlements?.items;
-  return Array.isArray(items) && items.some(item => {
+  if (!Array.isArray(items)) throw new RevenueCatApiError('Missing subscription entitlements');
+  for (const item of items) {
     const entitlement = item as RevenueCatEntitlementReference;
-    return entitlement?.lookup_key === JOURNAL_CLOUD_ENTITLEMENT_ID;
-  });
+    if (typeof entitlement?.lookup_key !== 'string') throw new RevenueCatApiError('Invalid entitlement reference');
+    if (entitlement.lookup_key === JOURNAL_CLOUD_ENTITLEMENT_ID) return true;
+  }
+  if (subscription.entitlements?.next_page) throw new RevenueCatApiError('Incomplete subscription entitlements');
+  return false;
 };
 
 export const fetchJournalCloudSubscriptionState = async (input: {
@@ -57,6 +64,7 @@ export const fetchJournalCloudSubscriptionState = async (input: {
   fetchImpl?: typeof fetch;
   apiOrigin?: string;
   maxPages?: number;
+  requireOriginalStoreOwner?: boolean;
   expiryCandidate?: {store: string; endsAtMs: number} | null;
 }): Promise<JournalCloudSubscriptionState> => {
   const projectId = input.projectId.trim();
@@ -92,6 +100,7 @@ export const fetchJournalCloudSubscriptionState = async (input: {
 
     const response = await fetchImpl(nextUrl, {
       method: 'GET',
+      redirect: 'error',
       signal,
       headers: {
         Accept: 'application/json',
@@ -114,9 +123,17 @@ export const fetchJournalCloudSubscriptionState = async (input: {
 
     for (const rawItem of body.items) {
       const subscription = rawItem as RevenueCatSubscription;
-      if (subscription?.environment !== environment || !hasJournalCloudEntitlement(subscription)) continue;
+      if (!subscription || !['sandbox', 'production'].includes(String(subscription.environment))) {
+        throw new RevenueCatApiError('Invalid subscription environment');
+      }
+      if (subscription.environment !== environment || !hasJournalCloudEntitlement(subscription)) continue;
+      if (input.requireOriginalStoreOwner && (
+        subscription.customer_id !== customerId || subscription.original_customer_id !== customerId ||
+        (subscription.store !== 'app_store' && subscription.store !== 'play_store')
+      )) continue;
+      if (typeof subscription.gives_access !== 'boolean') throw new RevenueCatApiError('Unknown subscription access');
       if (subscription.gives_access === true) {
-        matchingExpirations.push(readExpiration(subscription));
+        matchingExpirations.push(readExpiration(subscription, input.requireOriginalStoreOwner));
       } else if (input.expiryCandidate && subscription.gives_access === false &&
           subscription.status === 'expired' && subscription.store === input.expiryCandidate.store &&
           subscription.ends_at === input.expiryCandidate.endsAtMs) {

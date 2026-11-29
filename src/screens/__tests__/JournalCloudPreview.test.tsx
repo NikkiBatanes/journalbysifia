@@ -3,7 +3,11 @@ import {Platform} from 'react-native';
 import {act, fireEvent, render} from '@testing-library/react-native';
 import JournalCloudScreen from '../JournalCloudScreen';
 
-const mockSettings = {JOURNAL_CLOUD_STORE_TEST: false};
+const mockSettings = {JOURNAL_CLOUD_STORE_TEST: false, JOURNAL_CLOUD_PRODUCTION_RESTORE: false};
+const mockVerify = jest.fn();
+jest.mock('../../services/journalCloudEntitlementService', () => ({
+  restoreJournalCloudServerAccess: (owner: string) => mockVerify(owner),
+}));
 const mockPurchase = jest.fn();
 const mockRestore = jest.fn();
 const mockBillingOwner = jest.fn();
@@ -56,6 +60,7 @@ describe('internal store checkout', () => {
   };
   beforeEach(() => {
     jest.clearAllMocks();
+    mockVerify.mockResolvedValue('inactive');
     mockSettings.JOURNAL_CLOUD_STORE_TEST = true;
     mockAuth.mockReturnValue({user: tester});
     mockBillingOwner.mockReturnValue(tester.id);
@@ -82,6 +87,44 @@ describe('internal store checkout', () => {
     expect(await page.findByLabelText('Continue with annual, not yet available')).toBeDisabled();
   });
 
+  describe('second Android practice account', () => {
+    const previousOS = Platform.OS;
+    const secondary = {...tester, id: 'restore-only', email: 'journal-recovery-qa-b343a0fd@example.org'};
+    beforeEach(() => {
+      Platform.OS = 'android';
+      mockAuth.mockReturnValue({user: secondary});
+      mockBillingOwner.mockReturnValue(secondary.id);
+    });
+    afterEach(() => { Platform.OS = previousOS; });
+
+    it.each([
+      ['linked receipt', /Sign in to the Journal account you used to subscribe/],
+      ['inactive', /no active Journal Cloud/],
+      ['unexpected entitlement', /Check receipt ownership/],
+    ] as const)('reports %s without requesting production access', async (result, message) => {
+      if (result === 'linked receipt') {
+        mockRestore.mockRejectedValueOnce({code: '13'});
+      } else {
+        mockRestore.mockResolvedValueOnce({active: result !== 'inactive', sandboxStore: 'PLAY_STORE'});
+      }
+      const page = render(<JournalCloudScreen />);
+      expect(await page.findByLabelText('Continue with annual, not yet available')).toBeDisabled();
+      fireEvent.press(page.getByLabelText('Restore purchases'));
+      expect(await page.findByText(message)).toBeTruthy();
+      expect(mockRestore).toHaveBeenCalledTimes(1);
+      expect(mockPurchase).not.toHaveBeenCalled();
+      expect(mockVerify).not.toHaveBeenCalled();
+    });
+
+    it.each(['regular build', 'unconfirmed email', 'iOS'])('keeps the test button closed for %s', async condition => {
+      if (condition === 'regular build') mockSettings.JOURNAL_CLOUD_STORE_TEST = false;
+      if (condition === 'unconfirmed email') mockAuth.mockReturnValue({user: {...secondary, email_confirmed_at: undefined}});
+      if (condition === 'iOS') Platform.OS = 'ios';
+      const page = render(<JournalCloudScreen />);
+      expect(await page.findByLabelText('Restore purchases, not yet available')).toBeDisabled();
+    });
+  });
+
   it('sends a selected monthly purchase once and restores a sandbox receipt', async () => {
     const receipt = {active: true, sandboxStore: 'APP_STORE'};
     let finish!: () => void;
@@ -95,7 +138,8 @@ describe('internal store checkout', () => {
     await act(async () => finish());
     expect(page.getByText('Sandbox purchase confirmed.')).toBeTruthy();
     fireEvent.press(page.getByLabelText('Restore purchases'));
-    expect(await page.findByText('Sandbox subscription restored.')).toBeTruthy();
+    expect(await page.findByText('Sandbox subscription restored. The server confirmed production cloud access is off.')).toBeTruthy();
+    expect(mockVerify).toHaveBeenCalledWith(tester.id);
   });
 
   it('restores through the Android screen for the verified Play tester', async () => {
@@ -108,11 +152,46 @@ describe('internal store checkout', () => {
       const page = render(<JournalCloudScreen />);
       await page.findByLabelText('Continue with annual');
       fireEvent.press(page.getByLabelText('Restore purchases'));
-      expect(await page.findByText('Sandbox subscription restored.')).toBeTruthy();
+      expect(await page.findByText('Sandbox subscription restored. The server confirmed production cloud access is off.')).toBeTruthy();
+      expect(mockVerify).toHaveBeenCalledWith(tester.id);
     } finally {
       select.mockRestore();
       Platform.OS = previousOS;
     }
+  });
+
+  it.each([
+    ['active', /Unexpected result/],
+    ['retry_later', /in progress/],
+  ])('reports the server result when the sandbox account returns %s', async (status, message) => {
+    mockVerify.mockResolvedValue(status);
+    mockRestore.mockResolvedValue({active: true, sandboxStore: 'APP_STORE'});
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByLabelText('Restore purchases'));
+    expect(await page.findByText(message)).toBeTruthy();
+  });
+
+  it('allows a retry if the server is unavailable after the store restores', async () => {
+    mockVerify.mockRejectedValue(new Error('offline'));
+    mockRestore.mockResolvedValue({active: true, sandboxStore: 'APP_STORE'});
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByLabelText('Restore purchases'));
+    expect(await page.findByText(/couldn’t verify/)).toBeTruthy();
+    expect(page.getByLabelText('Restore purchases')).toBeEnabled();
+  });
+
+  it('discards a server result if the billing identity changes during restore', async () => {
+    let resolveCheck!: (status: string) => void;
+    mockVerify.mockImplementationOnce(() => new Promise(resolve => { resolveCheck = resolve; }));
+    mockRestore.mockResolvedValue({active: true, sandboxStore: 'APP_STORE'});
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByLabelText('Restore purchases'));
+    await act(async () => {});
+    expect(mockVerify).toHaveBeenCalledWith(tester.id);
+    mockBillingOwner.mockReturnValue('different-owner');
+    await act(async () => resolveCheck('inactive'));
+    expect(page.queryByText(/server confirmed/)).toBeNull();
+    expect(page.getByLabelText('Restore purchases')).toBeEnabled();
   });
 
   it('offers restore when Play reports a cancelled sheet after checkout', async () => {
@@ -121,6 +200,15 @@ describe('internal store checkout', () => {
     fireEvent.press(await page.findByLabelText('Continue with annual'));
     expect(await page.findByText(/If the store confirmed payment/)).toBeTruthy();
     expect(page.getByLabelText('Restore purchases')).toBeEnabled();
+  });
+
+  it('directs the tester to the original account if checkout reports a linked receipt', async () => {
+    mockPurchase.mockRejectedValueOnce({code: '13'});
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByLabelText('Continue with annual'));
+    expect(await page.findByText(/Sign in to the Journal account you used to subscribe/)).toBeTruthy();
+    expect(mockPurchase).toHaveBeenCalledTimes(1);
+    expect(mockVerify).not.toHaveBeenCalled();
   });
 
   it('requires matching billing identity before opening a store sheet', async () => {
@@ -141,5 +229,88 @@ describe('internal store checkout', () => {
     await page.findByLabelText('Continue with annual');
     fireEvent.press(page.getByLabelText('Restore purchases'));
     expect(await page.findByText(expected)).toBeTruthy();
+    expect(mockVerify).toHaveBeenCalledTimes(receipt.active ? 0 : 1);
   });
+});
+
+
+describe('subscriber restore', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSettings.JOURNAL_CLOUD_PRODUCTION_RESTORE = true;
+    mockAuth.mockReturnValue({user: {id: 'owner', email_confirmed_at: 'confirmed'}});
+    mockBillingOwner.mockReturnValue('owner');
+    mockRestore.mockResolvedValue({active: true, sandboxStore: null});
+  });
+  afterEach(() => {
+    mockSettings.JOURNAL_CLOUD_PRODUCTION_RESTORE = false;
+    mockAuth.mockReturnValue({user: null});
+  });
+  it.each([
+    ['inactive', 'No active Journal Cloud subscription was verified for this account.'],
+    ['active', 'Journal Cloud subscription restored.'],
+    ['retry_later', 'A subscription check is already in progress. Try again in a minute.'],
+  ])('shows the server result for %s', async (status, message) => {
+    mockVerify.mockResolvedValue(status);
+    const page = render(<JournalCloudScreen />);
+    expect(await page.findByLabelText('Continue with annual, not yet available')).toBeDisabled();
+    fireEvent.press(page.getByLabelText('Restore purchases'));
+    expect(await page.findByText(message)).toBeTruthy();
+    expect(mockVerify).toHaveBeenCalledWith('owner');
+  });
+  it('keeps sandbox restores separate', async () => {
+    mockRestore.mockResolvedValue({active: true, sandboxStore: 'APP_STORE'});
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByLabelText('Restore purchases'));
+    expect(await page.findByText('This receipt is for a store test.')).toBeTruthy();
+    expect(mockVerify).not.toHaveBeenCalled();
+  });
+
+  it.each(['7', '13'])('directs a receipt conflict (%s) to the original Journal account', async code => {
+    mockRestore.mockRejectedValueOnce({code});
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByLabelText('Restore purchases'));
+    expect(await page.findByText(/Sign in to the Journal account you used to subscribe/)).toBeTruthy();
+    expect(mockVerify).not.toHaveBeenCalled();
+    expect(mockPurchase).not.toHaveBeenCalled();
+  });
+
+  it('keeps a server error on the verification retry path', async () => {
+    mockVerify.mockRejectedValueOnce({code: '7'});
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByLabelText('Restore purchases'));
+    expect(await page.findByText(/couldn’t verify your subscription/)).toBeTruthy();
+    expect(page.queryByText(/Sign in to the Journal account you used to subscribe/)).toBeNull();
+  });
+});
+
+it('clears backup history when the paired owner signs out and hides it from ordinary accounts', async () => {
+  const owner = {id: 'test-owner', email: 'test@sifia.app', email_confirmed_at: 'confirmed'};
+  const service = {
+    confirmPairedPracticeOwner: jest.fn().mockResolvedValue(undefined),
+    listPracticeBackups: jest.fn().mockResolvedValue([{snapshotId: 'id', createdAt: '2026-11-29T09:00:00Z'}]),
+  };
+  jest.doMock('../../dev/prepareSignedPractice', () => service);
+  try {
+    mockAuth.mockReturnValue({user: owner});
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByText('View recent backups'));
+    fireEvent.press(await page.findByText(/Latest/));
+    fireEvent.changeText(page.getByLabelText('Backup recovery code'), 'test-only');
+    expect(service.confirmPairedPracticeOwner).toHaveBeenCalledWith(owner.id);
+    for (const user of [null, {id: 'regular', email: 'reader@example.org', email_confirmed_at: 'confirmed'}]) {
+      mockAuth.mockReturnValue({user});
+      page.rerender(<JournalCloudScreen />);
+      expect(page.queryByText('Session Note backup history')).toBeNull();
+      expect(page.queryByLabelText('Backup recovery code')).toBeNull();
+    }
+    mockAuth.mockReturnValue({user: owner});
+    page.rerender(<JournalCloudScreen />);
+    expect(page.getByText('View recent backups')).toBeTruthy();
+    expect(page.queryByText(/Latest/)).toBeNull();
+    await act(async () => {});
+  } finally {
+    mockAuth.mockReturnValue({user: null});
+    jest.dontMock('../../dev/prepareSignedPractice');
+  }
 });

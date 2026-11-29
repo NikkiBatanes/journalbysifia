@@ -10,6 +10,7 @@ import 'react-native-url-polyfill/auto';
 import './src/utils/SafeNetworkingManager';
 
 import React, {useState, useEffect} from 'react';
+import NetInfo from '@react-native-community/netinfo';
 import {GestureHandlerRootView} from 'react-native-gesture-handler';
 import {
   View,
@@ -19,6 +20,7 @@ import {
   Image,
   AppState,
   AppStateStatus,
+  DeviceEventEmitter,
   Linking,
 } from 'react-native';
 
@@ -245,6 +247,32 @@ function AppWithAuth({
   }, [bootstrapping, user?.id]);
 
   useEffect(() => {
+    if (!__DEV__ || bootstrapping || !isAuthenticated || appState !== 'active' || !user?.id) return;
+    const {isSavedNotePracticeAccount} = require('./src/dev/savedNotePracticeAccount') as typeof import('./src/dev/savedNotePracticeAccount');
+    if (!isSavedNotePracticeAccount(user)) return;
+    let active = true;
+    const owner = user.id;
+    const resume = () => {
+      void import('./src/dev/checkSavedSessionNote').then(async ({resumeAutomaticSavedNote}) => {
+        if (active) await resumeAutomaticSavedNote(owner);
+      }).catch(() => console.warn('[JournalCloud] Practice backup pending until the next connection, save, or reopen.'));
+    };
+    const listener = DeviceEventEmitter.addListener('sermon_saved', resume);
+    let wasReachable = false;
+    const stopNetworkListener = NetInfo.addEventListener(state => {
+      const reachable = state.isConnected === true && state.isInternetReachable === true;
+      if (reachable && !wasReachable) resume();
+      wasReachable = reachable;
+    });
+    resume();
+    return () => {
+      active = false;
+      listener.remove();
+      stopNetworkListener();
+    };
+  }, [appState, bootstrapping, isAuthenticated, user?.id, user?.email, user?.email_confirmed_at]);
+
+  useEffect(() => {
     const claimFromUrl = (url: string | null) => {
       const match = url?.match(/^sifia:\/\/gospel\/claim\/([^/?#]+)/i);
       if (!match) return;
@@ -318,7 +346,7 @@ function AppWithAuth({
         if (isAuthenticated && user?.id) {
           adminAnalyticsService.trackSessionEnd(user.id);
         }
-      } else if (appState.match(/inactive|background/) && nextAppState === 'active') {
+      } else if (appState?.match(/inactive|background/) && nextAppState === 'active') {
         void flushJournalImpactEvents().catch(() => {});
         // App coming to foreground - track new session
         if (isAuthenticated && user?.id) {

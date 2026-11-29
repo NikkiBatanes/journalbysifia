@@ -367,16 +367,16 @@ const firstConfirmation = {
   signatureHex: sign('sha256', firstDeviceMessage, {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex'),
   recoverySignatureHex: sign(null, firstDeviceMessage, recoveryKeys.privateKey).toString('hex'),
 };
-async function firstDeviceCase(body, expectedStatus, expectedCalls, dbValue, dbStatus = 200, email = 'journal-first-device-qa-26@example.org') {
+async function firstDeviceCase(body, expectedStatus, expectedCalls, dbValue, dbStatus = 200, email = 'journal-first-device-qa-26@example.org', authId = owner, confirmed = true) {
   let calls = 0;
   const result = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
     headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(body)}), config, async (url, init) => {
-    if (url.pathname === '/auth/v1/user') return Response.json({id: owner, is_anonymous: false, email, email_confirmed_at: '2026-11-28'});
+    if (url.pathname === '/auth/v1/user') return Response.json({id: authId, is_anonymous: false, email, email_confirmed_at: confirmed ? '2026-11-28' : null});
     calls++;
     const begin = body.action === 'challenge';
     assert.equal(url.pathname, '/rest/v1/rpc/journal_cloud_' + (begin ? 'begin' : 'confirm') + '_first_device');
     assert.equal(init.headers.Authorization, 'Bearer ' + config.serviceRoleKey);
-    assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_candidate: '\\x' + fingerprint,
+    assert.deepEqual(JSON.parse(init.body), {p_owner: authId, p_candidate: '\\x' + fingerprint,
       ...(!begin && {p_challenge: challenge, p_vault: snapshot, p_wrapped: '\\x' + recoveryWrapper.wrapped,
         p_digest: '\\x' + hash, p_verifier: '\\x' + verifierHex})});
     return Response.json(dbValue, {status: dbStatus});
@@ -396,4 +396,29 @@ for (const change of [
   {verifierHex: 'aa'.repeat(32)}, {signatureHex: enrollment.signatureHex}, {recoverySignatureHex: enrollment.recoverySignatureHex},
 ]) await firstDeviceCase({...firstConfirmation, ...change}, 403, 0, null);
 await firstDeviceCase(firstConfirmation, 403, 0, null, 200, 'other@example.org');
-console.log('First-device registration: 14 cases passed with generated signatures and simulated Auth/database.');
+const noteQA = 'journal-note-pair-qa-55@example.org';
+const noteOwner = 'cec56f15-6a72-428a-bf78-a7ac123b701b';
+const noteBegin = {action: 'challenge', publicKeyHex: proof.publicKeyHex};
+await firstDeviceCase(noteBegin, 200, 1, challenge, 200, noteQA, noteOwner);
+await firstDeviceCase(noteBegin, 403, 0, null, 200, noteQA, owner);
+await firstDeviceCase(noteBegin, 403, 0, null, 200, noteQA, noteOwner, false);
+console.log('First-device registration: 17 cases passed with generated signatures and simulated Auth/database.');
+
+const historySignature = sign('sha256', Buffer.from(JSON.stringify([
+  'journal-cloud/download-practice/v1', audience, noteOwner, challenge, 'versions',
+])), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex');
+let historyCalls = 0;
+const pairHistory = await handleJournalCloudPrepare(new Request(config.url, {
+  method: 'POST', headers: {Authorization: 'Bearer test-session'},
+  body: JSON.stringify({challengeId: challenge, snapshotId: 'versions', publicKeyHex: proof.publicKeyHex, signatureHex: historySignature}),
+}), config, async (url, init) => {
+  if (url.pathname === '/auth/v1/user') return Response.json({id: noteOwner, email: noteQA, email_confirmed_at: '2026-11-29'});
+  assert.equal(url.pathname, '/rest/v1/rpc/journal_cloud_saved_note_device_operation');
+  assert.deepEqual(JSON.parse(init.body), {p_owner: noteOwner, p_challenge: challenge, p_device: '\\x' + fingerprint, p_operation: 'versions'});
+  historyCalls++;
+  return Response.json([]);
+}, 'practice-download');
+assert.equal(pairHistory.status, 200);
+assert.equal(historyCalls, 1);
+assert.deepEqual(await pairHistory.json(), {versions: []});
+console.log('Saved-note pair: signed history used the dedicated practice account and device.');

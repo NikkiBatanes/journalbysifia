@@ -1,5 +1,5 @@
 import {isManagedJournalPhoto, resolveJournalPhoto, restoreJournalPhotos} from '../storage/journalManagedPhoto';
-import {v4 as uuid} from 'uuid';
+import {v4 as uuid, v5 as stableId} from 'uuid';
 import {JOURNAL_BACKUP_APP_IDENTIFIER, journalBackupFromInventory, type JournalBackupEnvelopeV1} from '../services/journalBackupContract';
 import {
   countJournalBackupRecords, JOURNAL_BACKUP_ARCHIVE_FORMAT, JOURNAL_BACKUP_ARCHIVE_LIMITS as limits,
@@ -199,21 +199,55 @@ export function mediaRestoreToken(document: string): string | undefined {
   return typeof token === 'string' && /^[0-9a-f]{32}$/.test(token) ? token : undefined;
 }
 
-function archivedPhotoLeaf(asset: JournalBackupArchiveAssetV1) {
+function archivedPhotoLeaf(asset: JournalBackupArchiveAssetV1, id = asset.assetId) {
   if (asset.byteLength > 16 * 1024 * 1024) {return undefined;}
-  if (asset.mediaType === 'image/png') {return asset.assetId + '.png';}
-  if (asset.mediaType === 'image/jpeg') {return asset.assetId + '.jpg';}
+  if (asset.mediaType === 'image/png') {return id + '.png';}
+  if (asset.mediaType === 'image/jpeg') {return id + '.jpg';}
   return undefined;
 }
 
-export async function compareLocalSnapshotResult(document: string, describe: Fingerprint, includeActivityCopies = false) {
-  const saved = verifiedManifest(document);
+// Build a local destination only after authenticating and validating the original.
+function recoveredSessionNoteCopy(original: JournalBackupArchiveManifestV1) {
+  const source = original.backup.inventory.reflectionRecords[0];
+  verifySavedSessionNote(original, original.snapshotId);
+  const id = stableId(source.id, original.snapshotId);
+  const copy = {...source, id, title: (source.title || 'Session Note') + ' (recovered copy)', version: 1, sync_status: 'local'};
+  const key = `reflection_local:sermon:${source.selected_date}:${id}`;
+  const inventory = buildJournalBackupInventory([[key, JSON.stringify(copy)]]);
+  return {...original, backup: journalBackupFromInventory(inventory, original.backup.exportedAt),
+    assets: original.assets.map(asset => ({...asset, ownerRecordId: id}))};
+}
+
+export async function compareLocalSnapshotResult(document: string, describe: Fingerprint, includeActivityCopies = false,
+  scope: 'journal' | 'saved-session-note' | 'saved-session-note-copy' = 'journal') {
+  const original = verifiedManifest(document);
+  const copy = scope === 'saved-session-note-copy';
+  const saved = copy ? recoveredSessionNoteCopy(original) : original;
+  const photoLeaf = (asset: JournalBackupArchiveAssetV1) => archivedPhotoLeaf(asset,
+    copy ? stableId(asset.assetId, saved.snapshotId) : asset.assetId);
   const token = mediaRestoreToken(document);
   const storage = createJournalRestoreStorage('');
   const before = await captureJournalForAdditions(storage, localJournalMutations);
   const device = journalBackupFromInventory(buildJournalBackupInventory(Array.from(before)));
+  let comparisonDevice = device;
+  if (scope !== 'journal') {
+    const [target] = saved.backup.inventory.recordLocations.reflectionRecords;
+    if (saved.totals.records !== 1 || !target || saved.backup.inventory.reflectionRecords[0]?.type !== 'sermon') {
+      throw new Error('Expected one saved Session Note.');
+    }
+    // A moved record or another occupant can conflict. Other entries' photos
+    // are irrelevant to this import. Keep the complete before-map for commit.
+    const keys = new Set([target.key]);
+    for (const locations of Object.values(device.inventory.recordLocations)) {
+      for (const location of locations) {
+        if (location.id === target.id) {keys.add(location.key);}
+      }
+    }
+    comparisonDevice = journalBackupFromInventory(buildJournalBackupInventory(
+      Array.from(before).filter(([key]) => keys.has(key))));
+  }
   const localPhotoCopies = new Map<string, string>();
-  const {manifest: current} = await prepareJournalPhotoExport(device, describe, localPhotoCopies);
+  const {manifest: current} = await prepareJournalPhotoExport(comparisonDevice, describe, localPhotoCopies);
   const groups = reviewJournalBackupEntries(saved, current);
   const missing = new Map(groups.backupOnly.map(item => [item.id, item]));
   const assets = new Map(saved.assets.map(asset => [asset.path, asset]));
@@ -232,7 +266,7 @@ export async function compareLocalSnapshotResult(document: string, describe: Fin
         if (block.kind !== 'photo' || !block.uri) {blocks.push(block); continue;}
         // reviewJournalBackupEntries has verified each path against the archive inventory.
         const asset = assets.get(block.uri)!;
-        const leaf = token && archivedPhotoLeaf(asset);
+        const leaf = token && photoLeaf(asset);
         const uri = localPhotoCopies.get(photoIdentity(asset)) ?? (leaf && ('journal-photo://' + leaf));
         if (!uri) {return localRecord;}
         checks.set(uri, asset);
@@ -260,7 +294,7 @@ export async function compareLocalSnapshotResult(document: string, describe: Fin
     checks.forEach((asset, uri) => {
       if (localPhotoCopies.has(photoIdentity(asset))) {photosToVerify.set(uri, asset);}
       else {
-        imports.set(asset.assetId, archivedPhotoLeaf(asset)!);
+        imports.set(asset.assetId, photoLeaf(asset)!);
         needsImport = true;
       }
     });
@@ -327,6 +361,22 @@ export function planStagedLocalSnapshot(result: string, staged: readonly {file: 
   }});
   if (!plan.valid) {throw new Error('Invalid restore mapping');}
   return plan;
+}
+
+export function inspectSavedSessionNoteDocument(document: string, snapshotId: string) {
+  return verifySavedSessionNote(verifiedManifest(document), snapshotId);
+}
+
+function verifySavedSessionNote(manifest: JournalBackupArchiveManifestV1, snapshotId: string) {
+  const {inventory} = manifest.backup;
+  const note = inventory.reflectionRecords[0];
+  if (manifest.snapshotId !== snapshotId || manifest.totals.records !== 1 || inventory.reflectionRecords.length !== 1 ||
+      !note || note.type !== 'sermon' || note.deleted || !(isLocalEntry(note) || isEditedOfflineEntry(note))) {
+    throw new Error('This backup does not contain the selected Session Note.');
+  }
+  if (!planJournalBackupRestore(manifest.backup).valid) throw new Error('Invalid restore mapping');
+  validateArchivePhotoBlocks([note], manifest.assets);
+  return {title: note.title || 'Session Note', date: note.selected_date, photos: manifest.assets.length};
 }
 
 export function inspectLocalSnapshotResult(result: string) {

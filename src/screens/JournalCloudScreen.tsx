@@ -1,3 +1,4 @@
+import {isSavedNotePracticeAccount} from '../dev/savedNotePracticeAccount';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
@@ -10,10 +11,11 @@ import {
   View,
 } from 'react-native';
 import {useNavigation} from '@react-navigation/native';
+import {PURCHASES_ERROR_CODE} from 'react-native-purchases';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 
-import HeaderBackButton from '../components/common/HeaderBackButton';
+import HeaderCloseButton from '../components/common/HeaderCloseButton';
 import ThemedText from '../components/common/ThemedText';
 import {ENV} from '../config/environment';
 import {useAuth} from '../context/IndustryStandardAuthContext';
@@ -23,16 +25,13 @@ import {
   validateJournalCloudOffering,
   type JournalCloudPlanSnapshot,
 } from '../services/journalCloudBillingService';
+import {restoreJournalCloudServerAccess} from '../services/journalCloudEntitlementService';
 import {Colors} from '../theme/colors';
 import {triggerLightHaptic} from '../utils/haptics';
 import {Logger} from '../utils/ProductionLogger';
 
-const FEATURES = [
-  'Automatic backup and sync across your devices',
-  'Restore after reinstalling or moving to a new phone',
-  'Journal-only entries, note blocks and compressed photos',
-  '5 GB total storage for one private Journal Vault',
-];
+import SessionNoteBackupHistory from '../components/journal/SessionNoteBackupHistory';
+import SavedSessionNoteVaultCheck from '../dev/SavedSessionNoteVaultCheck';
 
 type CatalogIssue =
   | 'not_configured'
@@ -48,10 +47,24 @@ const JournalCloudScreen: React.FC = () => {
   });
   const testerId = ENV.JOURNAL_CLOUD_STORE_TEST && expectedEmail &&
     user?.email_confirmed_at && user.email === expectedEmail ? user.id : null;
-  return <JournalCloudPlans key={user?.id ?? 'guest'} testerId={testerId} signedIn={Boolean(user)} />;
+  const sandboxRestoreOnly = ENV.JOURNAL_CLOUD_STORE_TEST && Platform.OS === 'android' &&
+    Boolean(user?.email_confirmed_at) && user?.email === 'journal-recovery-qa-b343a0fd@example.org';
+  const restoreId = testerId ?? (user?.email_confirmed_at &&
+    (sandboxRestoreOnly || ENV.JOURNAL_CLOUD_PRODUCTION_RESTORE) ? user.id : null);
+  const pairedOwner = __DEV__ && user?.email_confirmed_at && (user.email === 'test@sifia.app'
+    || isSavedNotePracticeAccount(user)) ? user.id : null;
+  return <JournalCloudPlans pairedOwner={pairedOwner} editQueue={__DEV__ && isSavedNotePracticeAccount(user)} key={user?.id ?? 'guest'} testerId={testerId} restoreId={restoreId}
+    sandboxRestoreOnly={sandboxRestoreOnly} signedIn={Boolean(user)} />;
 };
 
-function JournalCloudPlans({testerId, signedIn}: {testerId: string | null; signedIn: boolean}) {
+function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandboxRestoreOnly, signedIn}: {
+  pairedOwner: string | null;
+  editQueue: boolean;
+  testerId: string | null;
+  restoreId: string | null;
+  sandboxRestoreOnly: boolean;
+  signedIn: boolean;
+}) {
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
   const storeName = Platform.OS === 'android' ? 'Google Play' : 'App Store';
@@ -72,29 +85,68 @@ function JournalCloudPlans({testerId, signedIn}: {testerId: string | null; signe
   }, []);
 
   async function checkout(action: 'purchase' | 'restore') {
-    if (!testerId || locked.current) return;
-    if (journalCloudBillingService.getAuthenticatedUserId() !== testerId) {
+    const owner = action === 'restore' ? restoreId : testerId;
+    if (!owner || locked.current) return;
+    if (journalCloudBillingService.getAuthenticatedUserId() !== owner) {
       setStoreMessage('Your store account is connecting. Try again in a moment.');
       return;
     }
     locked.current = true;
     setBusy(true);
     setStoreMessage('');
+    let awaitingStore = true;
     try {
       const receipt = action === 'purchase'
         ? (await journalCloudBillingService.purchasePlan(selectedBillingPeriod)).clientEntitlement
         : await journalCloudBillingService.restorePurchases();
-      if (!mounted.current || journalCloudBillingService.getAuthenticatedUserId() !== testerId) return;
-      if (!receipt.active) {
-        setStoreMessage('The store returned no active Journal Cloud subscription for this account.');
-      } else if (receipt.sandboxStore !== (Platform.OS === 'android' ? 'PLAY_STORE' : 'APP_STORE')) {
+      awaitingStore = false;
+      if (!mounted.current || journalCloudBillingService.getAuthenticatedUserId() !== owner) return;
+      const expectedStore = Platform.OS === 'android' ? 'PLAY_STORE' : 'APP_STORE';
+      if (sandboxRestoreOnly) {
+        setStoreMessage(receipt.active
+          ? 'The store returned an active subscription for the second test account. Check receipt ownership before continuing.'
+          : 'The store returned no active Journal Cloud subscription for this account.');
+        return;
+      }
+      if (testerId && receipt.active && receipt.sandboxStore !== expectedStore) {
         setStoreMessage('This store did not return a matching sandbox receipt.');
+        return;
+      }
+      if (action === 'purchase') {
+        setStoreMessage(receipt.active ? 'Sandbox purchase confirmed.' : 'The store returned no active Journal Cloud subscription for this account.');
+        return;
+      }
+      if (!testerId && receipt.sandboxStore) {
+        setStoreMessage('This receipt is for a store test.');
+        return;
+      }
+      const status = await restoreJournalCloudServerAccess(owner);
+      if (!mounted.current || journalCloudBillingService.getAuthenticatedUserId() !== owner) return;
+      if (status === 'retry_later') {
+        setStoreMessage('A subscription check is already in progress. Try again in a minute.');
+      } else if (testerId) {
+        const storeResult = receipt.active ? 'Sandbox subscription restored.' : 'The store returned no active Journal Cloud subscription for this account.';
+        setStoreMessage(status === 'inactive'
+          ? storeResult + ' The server confirmed production cloud access is off.'
+          : 'Unexpected result: production cloud access is active for this test account.');
       } else {
-        setStoreMessage(action === 'restore' ? 'Sandbox subscription restored.' : 'Sandbox purchase confirmed.');
+        setStoreMessage(status === 'active'
+          ? 'Journal Cloud subscription restored.'
+          : 'No active Journal Cloud subscription was verified for this account.');
       }
     } catch (error) {
-      if (mounted.current && journalCloudBillingService.getAuthenticatedUserId() === testerId) {
+      if (mounted.current && journalCloudBillingService.getAuthenticatedUserId() === owner) {
+        if (awaitingStore && error && typeof error === 'object' && 'code' in error &&
+          (error.code === PURCHASES_ERROR_CODE.RECEIPT_ALREADY_IN_USE_ERROR ||
+           error.code === PURCHASES_ERROR_CODE.RECEIPT_IN_USE_BY_OTHER_SUBSCRIBER_ERROR)) {
+          setStoreMessage('Sign in to the Journal account you used to subscribe, then tap Restore purchases. You can reset your password from the sign-in screen.');
+          return;
+        }
         const cancelled = error && typeof error === 'object' && 'userCancelled' in error && error.userCancelled === true;
+        if (action === 'restore') {
+          setStoreMessage('We couldn’t verify your subscription. Try Restore purchases again in a minute.');
+          return;
+        }
         setStoreMessage(cancelled
           ? 'Checkout closed. If the store confirmed payment, tap Restore purchases.'
           : 'The store could not confirm your subscription. Try Restore purchases.');
@@ -162,17 +214,13 @@ function JournalCloudPlans({testerId, signedIn}: {testerId: string | null; signe
         backgroundColor={Colors.lightBackground}
       />
       <View style={styles.header}>
-        <HeaderBackButton
+        <HeaderCloseButton
           accessibilityLabel="Close Journal Cloud"
           onPress={() => {
             triggerLightHaptic();
             navigation.goBack();
           }}
         />
-        <ThemedText weight="semiBold" style={styles.headerTitle}>
-          Journal Cloud
-        </ThemedText>
-        <View style={styles.headerPlaceholder} />
       </View>
 
       <ScrollView
@@ -181,13 +229,6 @@ function JournalCloudPlans({testerId, signedIn}: {testerId: string | null; signe
           {paddingBottom: Math.max(insets.bottom, 20) + 24},
         ]}
         showsVerticalScrollIndicator={false}>
-        <View style={styles.previewBadge}>
-          <Ionicons name="cloud-outline" size={15} color={Colors.sage} />
-          <ThemedText weight="semiBold" style={styles.previewBadgeText}>
-            OPTIONAL SUBSCRIPTION
-          </ThemedText>
-        </View>
-
         <View style={styles.heroIcon}>
           <Ionicons name="cloud-done-outline" size={42} color={Colors.sage} />
         </View>
@@ -195,40 +236,25 @@ function JournalCloudPlans({testerId, signedIn}: {testerId: string | null; signe
           Protect your journal with Journal Cloud
         </ThemedText>
         <ThemedText style={styles.subtitle}>
-          Add automatic cloud backup, recovery and device sync for your
-          Journal-only entries, note blocks and compressed photos.
+          Get 5 GB to back up your entries, note blocks and compressed photos
+          automatically. Sync across devices and restore your journal on a new phone.
         </ThemedText>
 
-        <View style={styles.boundaryCard}>
-          <Ionicons
-            name="phone-portrait-outline"
-            size={22}
-            color={Colors.sage}
-          />
-          <View style={styles.boundaryCopy}>
-            <ThemedText weight="semiBold" style={styles.boundaryTitle}>
-              Journal continues without a subscription
-            </ThemedText>
-            <ThemedText style={styles.boundaryText}>
-              Your one-time app purchase includes journaling on this device.
-              Journal Cloud is optional.
-            </ThemedText>
-          </View>
-        </View>
-
-        <ThemedText weight="semiBold" style={styles.sectionTitle}>
-          What Journal Cloud protects
-        </ThemedText>
-        <View style={styles.featureCard}>
-          {FEATURES.map(feature => (
-            <View key={feature} style={styles.featureRow}>
-              <View style={styles.checkIcon}>
-                <Ionicons name="checkmark" size={15} color={Colors.hopeWhite} />
-              </View>
-              <ThemedText style={styles.featureText}>{feature}</ThemedText>
-            </View>
-          ))}
-        </View>
+        {pairedOwner && <SessionNoteBackupHistory
+          list={async () => {
+            const service: typeof import('../dev/prepareSignedPractice') = require('../dev/prepareSignedPractice');
+            await service.confirmPairedPracticeOwner(pairedOwner);
+            return service.listPracticeBackups();
+          }}
+          preview={(id, code) => {
+            const service: typeof import('../dev/checkSavedSessionNote') = require('../dev/checkSavedSessionNote');
+            return service.reopenSavedPracticeSessionNote(pairedOwner, id, code);
+          }}
+          restore={(id, code, destination) => {
+            const service: typeof import('../dev/checkSavedSessionNote') = require('../dev/checkSavedSessionNote');
+            return service.addSavedPracticeSessionNote(pairedOwner, id, code, destination);
+          }}
+        />}
 
         <ThemedText weight="semiBold" style={styles.sectionTitle}>
           Choose a plan
@@ -384,27 +410,34 @@ function JournalCloudPlans({testerId, signedIn}: {testerId: string | null; signe
         </View>
 
         <ThemedText style={styles.purchaseNotice}>
+          Your one-time app purchase includes journaling on this device.
+          Journal Cloud is optional.
+        </ThemedText>
+
+        <ThemedText style={styles.purchaseNotice}>
           {testerId ? 'Internal store test. Sandbox purchases leave production cloud access closed.'
             : 'This is a preview of Journal Cloud plans. Checkout and cloud backup will be available at launch.'}
         </ThemedText>
 
         <TouchableOpacity
-          disabled={!testerId || busy}
+          disabled={!restoreId || busy}
           onPress={() => checkout('restore')}
           accessibilityRole="button"
-          accessibilityState={{disabled: !testerId || busy, busy}}
-          accessibilityLabel={testerId ? 'Restore purchases' : 'Restore purchases, not yet available'}
+          accessibilityState={{disabled: !restoreId || busy, busy}}
+          accessibilityLabel={restoreId ? 'Restore purchases' : 'Restore purchases, not yet available'}
           style={styles.restoreButton}>
           <ThemedText weight="semiBold" style={styles.restoreText}>
-            Restore purchases{testerId ? '' : ' · Not yet available'}
+            Restore purchases{restoreId ? '' : ' · Not yet available'}
           </ThemedText>
         </TouchableOpacity>
 
-        {testerId && (busy || storeMessage) ? (
+        {restoreId && (busy || storeMessage) ? (
           <ThemedText accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.purchaseNotice}>
             {busy ? 'Waiting for the store…' : storeMessage}
           </ThemedText>
         ) : null}
+
+        {(testerId || pairedOwner) && <SavedSessionNoteVaultCheck owner={(pairedOwner ?? testerId)!} paired={Boolean(pairedOwner)} editQueue={editQueue} />}
 
         <View style={styles.legalRow}>
           <TouchableOpacity
@@ -431,27 +464,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-end',
   },
-  headerTitle: {fontSize: 17, color: Colors.text},
-  headerPlaceholder: {width: 42, height: 42},
   content: {paddingHorizontal: 22, paddingTop: 12},
-  previewBadge: {
-    alignSelf: 'center',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderRadius: 999,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    backgroundColor: Colors.anchorBlueLight,
-    borderWidth: 1,
-    borderColor: Colors.lightBorder,
-  },
-  previewBadgeText: {fontSize: 11, letterSpacing: 0.8, color: Colors.sage},
   heroIcon: {
     alignSelf: 'center',
-    marginTop: 22,
     width: 76,
     height: 76,
     borderRadius: 24,
@@ -475,51 +492,7 @@ const styles = StyleSheet.create({
     color: Colors.textGray,
     textAlign: 'center',
   },
-  boundaryCard: {
-    marginTop: 24,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    padding: 16,
-    borderRadius: 18,
-    backgroundColor: Colors.anchorBlueLight,
-    borderWidth: 1,
-    borderColor: Colors.lightBorder,
-  },
-  boundaryCopy: {flex: 1, marginLeft: 12},
-  boundaryTitle: {fontSize: 15, lineHeight: 20, color: Colors.text},
-  boundaryText: {
-    marginTop: 5,
-    fontSize: 13,
-    lineHeight: 20,
-    color: Colors.textGray,
-  },
   sectionTitle: {marginTop: 28, fontSize: 18, color: Colors.text},
-  featureCard: {
-    marginTop: 12,
-    padding: 16,
-    borderRadius: 18,
-    backgroundColor: Colors.hopeWhite,
-    borderWidth: 1,
-    borderColor: Colors.lightBorder,
-    gap: 14,
-  },
-  featureRow: {flexDirection: 'row', alignItems: 'flex-start'},
-  checkIcon: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: Colors.sage,
-    marginTop: 1,
-  },
-  featureText: {
-    flex: 1,
-    marginLeft: 11,
-    fontSize: 14,
-    lineHeight: 21,
-    color: Colors.text,
-  },
   storePriceNote: {
     marginTop: 5,
     fontSize: 13,

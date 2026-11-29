@@ -268,7 +268,7 @@ const JournalOnboardingScreen: React.FC = () => {
   const [footerHeight, setFooterHeight] = useState(0);
 
   const isReplay = route.params?.mode === 'replay';
-  const isLastStep = stepIndex === TOTAL_STEPS - 1;
+  const isLastStep = stepIndex >= TOTAL_STEPS - 1;
 
   useEffect(() => {
     if (hydrated.current) {return;}
@@ -390,7 +390,7 @@ const JournalOnboardingScreen: React.FC = () => {
       return;
     }
     setValidationMessage('');
-    setStepIndex(previous => previous + 1);
+    setStepIndex(current => current === stepIndex ? current + 1 : current);
   };
 
   const handleBack = () => {

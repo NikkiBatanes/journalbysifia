@@ -69,22 +69,29 @@ async function readPracticeFile(config: ServerConfig, send: typeof fetch, path: 
 }
 
 async function downloadPracticeFile(config: ServerConfig, send: typeof fetch,
-  verified: Awaited<ReturnType<typeof verifyPracticeDownload>>, binary: boolean, firstDeviceTester: boolean, expiredRead: boolean) {
+  verified: Awaited<ReturnType<typeof verifyPracticeDownload>>, binary: boolean, firstDeviceTester: boolean, expiredRead: boolean, savedNoteTester: boolean) {
   const limit = binary ? binaryPracticeLimit : practiceLimit;
   const latest = verified.snapshotId === 'latest';
   const list = verified.snapshotId === 'versions';
-  if (firstDeviceTester && latest) return reply(403, {error: 'Select the first-phone practice backup'});
+  if ((firstDeviceTester || savedNoteTester) && latest) return reply(403, {error: 'Select the first-phone practice backup'});
   let rpc: string;
   if (expiredRead && !firstDeviceTester) return reply(403, {error: 'First-phone practice account required'});
-  if (expiredRead) rpc = 'journal_cloud_authorize_expired_restore';
+  if (savedNoteTester) rpc = 'journal_cloud_saved_note_device_operation';
+  else if (expiredRead) rpc = 'journal_cloud_authorize_expired_restore';
   else if (list) rpc = firstDeviceTester ? 'journal_cloud_list_first_phone_backups' : 'journal_cloud_list_practice_backups';
   else if (firstDeviceTester) rpc = 'journal_cloud_authorize_first_phone_download';
   else rpc = latest ? 'journal_cloud_authorize_latest_practice_download' : 'journal_cloud_authorize_practice_download';
+  const params = savedNoteTester ? {
+    p_owner: verified.ownerId, p_device: '\\x' + verified.fingerprint, p_challenge: verified.challengeId,
+    p_operation: list ? 'versions' : 'download', ...(list ? {} : {p_snapshot: verified.snapshotId}),
+  } : {
+    p_owner: verified.ownerId, p_fingerprint: '\\x' + verified.fingerprint, p_challenge: verified.challengeId,
+    ...(latest || list ? {} : {p_snapshot: verified.snapshotId}),
+  };
   const authorization = await send(new URL('/rest/v1/rpc/' + rpc, config.url), {
     method: 'POST', redirect: 'error',
     headers: { apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ p_owner: verified.ownerId, p_fingerprint: '\\x' + verified.fingerprint,
-      p_challenge: verified.challengeId, ...(latest || list ? {} : {p_snapshot: verified.snapshotId}) }),
+    body: JSON.stringify(params),
   });
   const metadata = await authorization.json();
   if (!authorization.ok && metadata?.code === '42501') return reply(403, { error: 'Practice download unavailable' });
@@ -169,9 +176,11 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
     }
 
     const firstDeviceTester = ['journal-first-device-qa-26@example.org', 'journal-first-android-qa-31@example.org'].includes(user.email) && Boolean(user.email_confirmed_at);
+    const savedNoteTester = user.id === 'cec56f15-6a72-428a-bf78-a7ac123b701b'
+        && user.email === 'journal-note-pair-qa-55@example.org' && Boolean(user.email_confirmed_at);
     if (mode === 'first-device') {
       // Initial hosted rollout is limited to the dedicated confirmed first-phone QA accounts.
-      if (!firstDeviceTester)
+      if (!firstDeviceTester && !savedNoteTester)
         return reply(403, {error: 'First-device rehearsal unavailable'});
       let registration;
       try {
@@ -192,7 +201,9 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       return reply(200, {vaultId: data});
     }
     const originalTester = user.email === 'test@sifia.app' && Boolean(user.email_confirmed_at);
-    if (mode !== 'prepare' && !originalTester && !(firstDeviceTester && (upload || mode === 'practice-download'))) {
+    const pairedOperation = savedNoteTester && (binaryUpload || mode === 'practice-download'
+      || mode === 'practice-enroll' || mode === 'practice-recovery');
+    if (mode !== 'prepare' && !pairedOperation && !originalTester && !(firstDeviceTester && (upload || mode === 'practice-download'))) {
       return reply(403, { error: 'Rehearsal account required' });
     }
     if (mode === 'practice-replacement') {
@@ -223,8 +234,10 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
         return reply(403, {error: 'Signed recovery request required'});
       }
       const save = signed.action === 'save';
-      const name = save ? 'journal_cloud_save_practice_vault_recovery' : 'journal_cloud_read_practice_vault_recovery';
-      const params = {p_owner: user.id, p_device: '\\x' + signed.device, p_challenge: signed.challenge};
+      if (savedNoteTester && save) return reply(403, {error: 'The registered vault already has a recovery envelope'});
+      const name = savedNoteTester ? 'journal_cloud_saved_note_device_operation' : save ? 'journal_cloud_save_practice_vault_recovery' : 'journal_cloud_read_practice_vault_recovery';
+      const params = {p_owner: user.id, p_device: '\\x' + signed.device, p_challenge: signed.challenge,
+        ...(savedNoteTester ? {p_operation: 'wrapper'} : {})};
       const wrapper = signed.wrapper;
       const result = await send(new URL('/rest/v1/rpc/' + name, config.url), {
         method: 'POST', redirect: 'error',
@@ -252,10 +265,12 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       } catch {
         return reply(403, {error: 'Both devices must confirm this enrollment'});
       }
-      const result = await send(new URL('/rest/v1/rpc/journal_cloud_enroll_practice_device', config.url), {
+      const enrollRpc = savedNoteTester ? 'journal_cloud_saved_note_device_operation' : 'journal_cloud_enroll_practice_device';
+      const approver = '\\x' + keys.approver;
+      const result = await send(new URL('/rest/v1/rpc/' + enrollRpc, config.url), {
         method: 'POST', redirect: 'error',
         headers: {apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey, 'Content-Type': 'application/json'},
-        body: JSON.stringify({p_owner: user.id, p_approver: '\\x' + keys.approver,
+        body: JSON.stringify({p_owner: user.id, ...(savedNoteTester ? {p_operation: 'enroll', p_device: approver} : {p_approver: approver}),
           p_candidate: '\\x' + keys.candidate, p_challenge: keys.challenge}),
       });
       const outcome = await result.json();
@@ -271,7 +286,7 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
         return reply(403, { error: 'Device signature rejected' });
       }
       return await downloadPracticeFile(config, send, verified, request.headers.get('Accept') === 'application/octet-stream', firstDeviceTester,
-        new URL(request.url).searchParams.get('access') === 'expired');
+        new URL(request.url).searchParams.get('access') === 'expired', savedNoteTester);
     }
     let verified;
     try {

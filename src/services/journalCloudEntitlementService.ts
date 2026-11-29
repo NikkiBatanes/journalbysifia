@@ -58,7 +58,7 @@ export const toJournalCloudServerEntitlement = (
  * account identifier from mobile UI code.
  */
 export const getJournalCloudServerEntitlement =
-  async (): Promise<JournalCloudServerEntitlement> => {
+  async (expectedOwner?: string): Promise<JournalCloudServerEntitlement> => {
     const {
       data: {user},
       error: userError,
@@ -66,6 +66,9 @@ export const getJournalCloudServerEntitlement =
 
     if (userError) {
       throw userError;
+    }
+    if (expectedOwner && user?.id !== expectedOwner) {
+      throw new Error('Journal account changed');
     }
     if (!user) {
       return noEntitlement();
@@ -87,3 +90,26 @@ export const getJournalCloudServerEntitlement =
       (data as JournalCloudEntitlementRow | null) ?? null,
     );
   };
+
+export async function restoreJournalCloudServerAccess(owner: string): Promise<'active' | 'inactive' | 'retry_later'> {
+  const {data: {session}, error: sessionError} = await supabase.auth.getSession();
+  if (sessionError || !session || session.user.id !== owner) throw new Error('Journal account changed');
+  const {data, error} = await supabase.functions.invoke('journal-cloud-restore-first-purchase', {
+    headers: {Authorization: 'Bearer ' + session.access_token},
+  });
+  if (error) throw error;
+  if (data?.status === 'retry_later') return 'retry_later';
+  if (data?.status === 'no_active_subscription') return 'inactive';
+  if (data?.status !== 'recovered' && data?.status !== 'existing_records') {
+    throw new Error('Journal Cloud verification unavailable');
+  }
+  // Pin the final check to the same account even if sign-in changes mid-request.
+  // The database uses its own clock and the same eligibility rule as uploads.
+  const {data: current, error: authError} = await supabase.auth.getSession();
+  if (authError || current.session?.user.id !== owner) throw new Error('Journal account changed');
+  const eligibility = await supabase.rpc('journal_cloud_has_upload_entitlement')
+    .setHeader('Authorization', 'Bearer ' + current.session.access_token);
+  if (eligibility.error) throw eligibility.error;
+  if (typeof eligibility.data !== 'boolean') throw new Error('Journal Cloud verification unavailable');
+  return eligibility.data ? 'active' : 'inactive';
+}

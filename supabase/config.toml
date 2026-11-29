@@ -315,6 +315,14 @@ enabled = false
 # Obtain from https://clerk.com/setup/supabase
 # domain = "example.clerk.accounts.dev"
 
+# The worker atomically claims previously authorized sandbox work using a server-only RPC.
+[functions.journal-cloud-scheduled-sandbox-recovery]
+verify_jwt = false
+
+# Only a fresh database-issued dispatch can start a production comparison.
+[functions.journal-cloud-scheduled-production-check]
+verify_jwt = false
+
 [edge_runtime]
 enabled = true
 # Configure one of the supported request policies: `oneshot`, `per_worker`.

@@ -145,6 +145,66 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
   override fun saveLocalSnapshot(recoveryCode: String, manifest: String, sources: String, promise: Promise) =
     prepareLocalSnapshot(manifest, sources, recoveryCode, promise)
 
+  private external fun nativeVaultSnapshot(directory: String, base: String, owner: String, vault: String,
+    code: String, wrapped: String, snapshot: String, manifest: ByteArray?, sourcesOrName: String, prepareImport: Boolean): ByteArray?
+
+  private external fun nativePracticeVaultFile(directory: String, value: String, downloading: Boolean): String?
+
+  override fun encodePracticeVaultFile(fileName: String, promise: Promise) = practiceVaultFile(fileName, false, promise)
+  override fun stagePracticeVaultDownload(ciphertext: String, promise: Promise) = practiceVaultFile(ciphertext, true, promise)
+
+  private fun practiceVaultFile(value: String, downloading: Boolean, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        promise.resolve(requireNotNull(nativePracticeVaultFile(reactApplicationContext.cacheDir.absolutePath, value, downloading)))
+      } catch (_: Exception) {
+        promise.reject("VAULT_TRANSFER_FAILED", "Could not transfer this backup within the 2 MiB practice limit.")
+      }
+    }
+  }
+
+  override fun discardVaultSnapshot(fileName: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        require(Regex("journal-vault-[a-zA-Z0-9]{6}").matches(fileName))
+        val file = File(reactApplicationContext.cacheDir, fileName)
+        check(file.delete() || !file.exists())
+        promise.resolve(true)
+      } catch (_: Exception) {
+        promise.reject("VAULT_CLEANUP_FAILED", "Could not remove the temporary backup.")
+      }
+    }
+  }
+
+  override fun stageVaultSnapshot(owner: String, vault: String, code: String, wrapped: String, snapshot: String,
+    manifest: String, sources: String, promise: Promise) =
+    processVaultSnapshot(owner, vault, code, wrapped, snapshot, manifest, sources, promise)
+
+  override fun previewVaultSnapshot(owner: String, vault: String, code: String, wrapped: String, snapshot: String,
+    fileName: String, promise: Promise) =
+    processVaultSnapshot(owner, vault, code, wrapped, snapshot, null, fileName, promise)
+
+  override fun prepareVaultSnapshotImport(owner: String, vault: String, code: String, wrapped: String, snapshot: String,
+    fileName: String, promise: Promise) =
+    processVaultSnapshot(owner, vault, code, wrapped, snapshot, null, fileName, promise, prepareImport = true)
+
+  private fun processVaultSnapshot(owner: String, vault: String, code: String, wrapped: String, snapshot: String,
+    manifest: String?, sourcesOrName: String, promise: Promise, prepareImport: Boolean = false) {
+    cryptoExecutor.execute {
+      val directory = reactApplicationContext.cacheDir
+      val base = android.net.Uri.fromFile(directory).toString().trimEnd('/') + "/"
+      val bytes = manifest?.toByteArray(Charsets.UTF_8)
+      try {
+        val result = requireNotNull(nativeVaultSnapshot(directory.absolutePath, base, owner, vault, code,
+          wrapped, snapshot, bytes, sourcesOrName, prepareImport))
+        try { promise.resolve(result.toString(Charsets.UTF_8)) } finally { result.fill(0) }
+      } catch (_: Exception) {
+        promise.reject("VAULT_SNAPSHOT_FAILED", "Could not process this journal backup.")
+      } finally { bytes?.fill(0) }
+    }
+  }
+
   override fun verifyLocalSnapshot(manifest: String, sources: String, promise: Promise) =
     prepareLocalSnapshot(manifest, sources, null, promise)
 
@@ -224,7 +284,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
   private fun checkPickerPhoto(uri: String, remainingBytes: Double, describe: Boolean, promise: Promise) {
     cryptoExecutor.execute {
       try {
-        check(if (describe) isLocalBackupEnabled() else app.journal.sifia.BuildConfig.DEBUG)
+        check(describe || app.journal.sifia.BuildConfig.DEBUG)
         val directory = reactApplicationContext.cacheDir
         val base = android.net.Uri.fromFile(directory).toString().trimEnd('/') + "/"
         val result = if (uri.startsWith(base) && uri.length - base.length in 1..80 &&
@@ -311,6 +371,19 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
         promise.resolve(requireNotNull(nativePracticeRecoverySignature(ownerId, vaultId, code, message)))
       } catch (_: Exception) {
         promise.reject("VAULT_RECOVERY_FAILED", "Could not sign the practice recovery request.")
+      }
+    }
+  }
+
+  private external fun nativeWrapPracticeVaultForDevice(ownerId: String, vaultId: String, code: String, wrapped: String): String?
+
+  override fun wrapPracticeVaultForDevice(ownerId: String, vaultId: String, code: String, wrapped: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        check(app.journal.sifia.BuildConfig.DEBUG)
+        promise.resolve(requireNotNull(nativeWrapPracticeVaultForDevice(ownerId, vaultId, code, wrapped)))
+      } catch (_: Exception) {
+        promise.reject("VAULT_RECOVERY_FAILED", "The recovery code or practice vault details did not match.")
       }
     }
   }

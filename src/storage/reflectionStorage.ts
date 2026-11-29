@@ -85,7 +85,8 @@ const withoutGuidedClassification = (
 
 /** @internal Caller holds the local journal mutation queue. */
 export const createLocalReflectionWhileLocked = async (
-  data: Omit<LocalReflectionEntry, 'id' | 'created_at' | 'updated_at' | 'version' | 'sync_status'>
+  data: Omit<LocalReflectionEntry, 'id' | 'created_at' | 'updated_at' | 'version' | 'sync_status'>,
+  beforeCommit?: (created: LocalReflectionEntry) => Promise<void>,
 ): Promise<LocalReflectionEntry> => {
   const now = new Date().toISOString();
   const selectedDate = formatLocalDate(data.selected_date);
@@ -104,6 +105,7 @@ export const createLocalReflectionWhileLocked = async (
   };
 
   const key = getLocalReflectionKey(data.type, selectedDate, id);
+  if (beforeCommit) await beforeCommit(entry);
   await AsyncStorage.setItem(key, JSON.stringify(entry));
 
   const index = await readReflectionIndex(data.type, selectedDate);
@@ -130,6 +132,9 @@ export const getLocalReflection = async (
   return parsed;
 };
 
+export const isLocalReflectionIndexed = async (id: string, type: string, date: string) =>
+  (await readReflectionIndex(type, formatLocalDate(date))).includes(id);
+
 export const getLocalReflections = async (
   type: string,
   date: string | Date
@@ -150,7 +155,8 @@ export const getLocalReflections = async (
 
 /** @internal Caller holds the local journal mutation queue. */
 export const updateLocalReflectionWhileLocked = async (
-  entry: LocalReflectionEntry
+  entry: LocalReflectionEntry,
+  beforeCommit?: (updated: LocalReflectionEntry) => Promise<void>,
 ): Promise<LocalReflectionEntry> => {
   const now = new Date().toISOString();
   const selectedDate = formatLocalDate(entry.selected_date);
@@ -163,6 +169,7 @@ export const updateLocalReflectionWhileLocked = async (
     sync_status: 'pending',
   };
   const key = getLocalReflectionKey(updated.type, selectedDate, updated.id);
+  if (beforeCommit) await beforeCommit(updated);
   await AsyncStorage.setItem(key, JSON.stringify(updated));
   return updated;
 };

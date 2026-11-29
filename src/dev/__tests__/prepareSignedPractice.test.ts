@@ -5,7 +5,7 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash, generateKeyPairSync, randomUUID, sign, verify} from 'node:crypto';
-import {checkPracticeAnnualPurchase, restorePracticeMonthlyPurchase, startFirstDeviceSetup, finishFirstDeviceSetup, uploadVaultPracticePhoto, recoverVaultPracticePhoto, recoverPracticeVaultAfterDeviceLoss, createHostedPracticeVault, saveHostedPracticeVault, recoverHostedPracticeVault, acceptPracticeApproval, approvePracticeDevice, getPracticePairingKey, uploadPracticePhotoArchive, downloadPracticePhotoArchive, listPracticeBackups, recoverSignedPracticeSnapshot, practiceFingerprint, rawPracticeSignature, reservePracticeSnapshot, uploadSignedPracticeSnapshot} from '../prepareSignedPractice';
+import {resumePendingSavedNoteUpload, checkPracticeAnnualPurchase, restorePracticeMonthlyPurchase, startFirstDeviceSetup, finishFirstDeviceSetup, uploadVaultPracticePhoto, recoverVaultPracticePhoto, recoverPracticeVaultAfterDeviceLoss, createHostedPracticeVault, saveHostedPracticeVault, recoverHostedPracticeVault, acceptPracticeApproval, approvePracticeDevice, getPracticePairingKey, uploadPracticePhotoArchive, downloadPracticePhotoArchive, listPracticeBackups, recoverSignedPracticeSnapshot, practiceFingerprint, rawPracticeSignature, reservePracticeSnapshot, uploadSignedPracticeSnapshot} from '../prepareSignedPractice';
 import {restoreTransferredFixture} from '../journalArchiveTransferProbe';
 import archive from '../../native/NativeJournalArchiveCrypto';
 import {supabase} from '../../services/supabaseClient';
@@ -36,9 +36,13 @@ jest.mock('@op-engineering/op-sqlite', () => ({
   },
 }));
 
+const mockWatch = jest.fn();
+const mockAcknowledge = jest.fn();
+jest.mock('../savedNoteEditQueue', () => ({hasNoteAuthorization: (...args: unknown[]) => mockWatch(...args), acknowledgeSavedNoteEdit: (...args: unknown[]) => mockAcknowledge(...args)}));
+
 const owner = randomUUID();
 const sample = {owner, ciphertext: 'AQID', snapshotId: randomUUID()};
-const user = {id: owner, email: 'test@sifia.app'};
+const user = {id: owner, email: 'test@sifia.app', email_confirmed_at: '2026-11-28'};
 const {privateKey, publicKey} = generateKeyPairSync('ec', {namedCurve: 'prime256v1'});
 const point = publicKey.export({type: 'spki', format: 'der'}).subarray(-65);
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -261,6 +265,45 @@ it('reopens a large queued photo after a lost acknowledgement and retries the ex
   expect(attempts).toBe(2);
 });
 
+it('checks the foreground queue locally and only retries already queued bytes as their confirmed owner', async () => {
+  const tester = {...user, id: 'cec56f15-6a72-428a-bf78-a7ac123b701b', email: 'journal-note-pair-qa-55@example.org'};
+  const session = (account: typeof tester | null) =>
+    (supabase.auth.getSession as jest.Mock).mockResolvedValue({data: {session: account && {user: account, access_token: 'test-session'}}});
+  session(tester);
+  await expect(resumePendingSavedNoteUpload(tester.id)).resolves.toBe(0);
+  expect(supabase.auth.getUser).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+
+  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: tester}});
+  send.mockRejectedValueOnce(new Error('Offline'));
+  const editRevision = randomUUID();
+  await expect(uploadPracticePhotoArchive({...sample, owner: tester.id, editRevision})).rejects.toThrow('Offline');
+  expect(mockAcknowledge).not.toHaveBeenCalled();
+  send.mockClear();
+  for (const account of [null, user, {...tester, email_confirmed_at: ''}, {...tester, email: 'other@example.org'}]) {
+    session(account);
+    await expect(resumePendingSavedNoteUpload(tester.id)).resolves.toBe(0);
+  }
+  expect(send).not.toHaveBeenCalled();
+  session(tester);
+  (supabase.auth.getUser as jest.Mock).mockResolvedValueOnce({data: {user}});
+  await expect(resumePendingSavedNoteUpload(tester.id)).rejects.toThrow('designated cloud rehearsal account');
+  expect(send).not.toHaveBeenCalled();
+
+  send.mockResolvedValueOnce({ok: true, json: async () => randomUUID()})
+    .mockImplementationOnce(async (_, request) => {
+      expect(JSON.parse(request.headers['X-Journal-Proof']).snapshotId).toBe(sample.snapshotId);
+      expect(Buffer.from(request.body).toString('base64')).toBe(sample.ciphertext);
+      return {ok: true, json: async () => ({status: 'stored', snapshotId: sample.snapshotId, verifiedBytes: 3})};
+    });
+  const concurrent = await Promise.all([resumePendingSavedNoteUpload(tester.id), resumePendingSavedNoteUpload(tester.id)]);
+  expect(concurrent.sort()).toEqual([0, 3]);
+  expect(mockAcknowledge).toHaveBeenCalledTimes(1);
+  expect(mockAcknowledge).toHaveBeenCalledWith(tester.id, editRevision);
+  await expect(resumePendingSavedNoteUpload(tester.id)).resolves.toBe(0);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
 it('finishes an interrupted legacy upload with its original ID before accepting a new one', async () => {
   const legacyKey = 'journal:dev:pending-cloud-upload:v1:' + owner;
   await AsyncStorage.setItem(legacyKey, JSON.stringify(sample));
@@ -453,7 +496,7 @@ it.each(['journal-first-device-qa-26@example.org', 'journal-first-android-qa-31@
 
 
 it('requires a confirmed first-phone rehearsal account before creating a vault', async () => {
-  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: {...user, email: 'journal-first-android-qa-31@example.org'}}});
+  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: {...user, email: 'journal-first-android-qa-31@example.org', email_confirmed_at: null}}});
   await expect(startFirstDeviceSetup(randomUUID())).rejects.toThrow('designated');
   expect(archive.practiceAccountVaultRecovery).not.toHaveBeenCalled();
 });
@@ -578,4 +621,36 @@ describe('annual sandbox checkout and restore', () => {
     await expect(checkPracticeAnnualPurchase('android')).rejects.toThrow('Store unavailable');
     expect(billing.restorePurchases).not.toHaveBeenCalled();
   });
+});
+
+it('drops an interrupted automatic upload on retry if the owner stopped watching that note', async () => {
+  const tester = {...user, id: 'cec56f15-6a72-428a-bf78-a7ac123b701b', email: 'journal-note-pair-qa-55@example.org'};
+  (supabase.auth.getSession as jest.Mock).mockResolvedValue({data: {session: {user: tester, access_token: 'test'}}});
+  (supabase.auth.getUser as jest.Mock).mockResolvedValue({data: {user: tester}});
+  const authorization = randomUUID();
+  mockWatch.mockResolvedValueOnce(true).mockResolvedValue(false);
+  send.mockRejectedValueOnce(new Error('Offline'));
+  await expect(uploadPracticePhotoArchive({...sample, owner: tester.id, editRevision: randomUUID(), authorization})).rejects.toThrow('Offline');
+  send.mockClear();
+  await expect(resumePendingSavedNoteUpload(tester.id)).resolves.toBe(0);
+  await expect(resumePendingSavedNoteUpload(tester.id)).resolves.toBe(0);
+  expect(send).not.toHaveBeenCalled();
+  expect(mockAcknowledge).not.toHaveBeenCalled();
+});
+
+it('serializes a history read and a backup that use the same device challenge', async () => {
+  let outstanding: string | undefined;
+  send.mockImplementation(async (url, request) => {
+    if (url.endsWith('/rpc/journal_cloud_request_prepare_challenge')) {
+      expect(outstanding).toBeUndefined();
+      outstanding = randomUUID();
+      return {ok: true, json: async () => outstanding};
+    }
+    expect(JSON.parse(request.body).challengeId).toBe(outstanding);
+    outstanding = undefined;
+    const result = url.endsWith('/journal-cloud-practice-download') ? {versions: []}
+      : {status: 'prepared', snapshotId: sample.snapshotId};
+    return {ok: true, json: async () => result};
+  });
+  await expect(Promise.all([reservePracticeSnapshot(sample), listPracticeBackups()])).resolves.toEqual([3, []]);
 });

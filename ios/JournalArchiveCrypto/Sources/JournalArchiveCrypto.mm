@@ -6,8 +6,8 @@
 #define JOURNAL_LOCAL_BACKUP_PREVIEW 0
 #endif
 
-#if DEBUG || JOURNAL_LOCAL_BACKUP_PREVIEW
 #include "../../../native/journal-archive/PickerPhotoDigest.hpp"
+#if DEBUG || JOURNAL_LOCAL_BACKUP_PREVIEW
 #include "../../../native/journal-archive/LocalRestoreCursor.hpp"
 #endif
 #if DEBUG
@@ -424,13 +424,13 @@ std::array<bool, kPortableAssertionCount> RunPortableVectorAssertions() {
 
 }  // namespace
 
-#if DEBUG || JOURNAL_LOCAL_BACKUP_PREVIEW
 // The NSString is retained by the calling block throughout native processing.
 static std::string_view JournalUTF8View(NSString *text) {
   const char *bytes = text.UTF8String;
   journal_snapshot::check(bytes != nullptr);
   return {bytes, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]};
 }
+#if DEBUG || JOURNAL_LOCAL_BACKUP_PREVIEW
 @interface JournalArchiveCrypto () <UIDocumentPickerDelegate>
 @property(nonatomic, copy) void (^samplePickResult)(NSURL *url, BOOL cancelled);
 @end
@@ -581,6 +581,77 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
   [self pickFile:YES recoveryCode:recoveryCode entryCount:-1 local:YES manifest:manifest sources:sources resolve:resolve reject:reject];
 }
 
+- (void)encodePracticeVaultFile:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+#if DEBUG
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      const auto bytes = journal_cloud_snapshot::encodePracticeFile(NSTemporaryDirectory().fileSystemRepresentation, fileName.UTF8String);
+      resolve([NSString stringWithUTF8String:bytes.c_str()]);
+    } catch (const std::exception &) { reject(@"VAULT_EXPORT_FAILED", @"Could not read this backup within the 2 MiB practice limit.", nil); }
+  });
+#else
+  reject(@"PRACTICE_DISABLED", @"Development build required.", nil);
+#endif
+}
+
+- (void)stagePracticeVaultDownload:(NSString *)ciphertext resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+#if DEBUG
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      const auto leaf = journal_cloud_snapshot::stagePracticeDownload(NSTemporaryDirectory().fileSystemRepresentation, JournalUTF8View(ciphertext));
+      resolve([NSString stringWithUTF8String:leaf.c_str()]);
+    } catch (const std::exception &) { reject(@"VAULT_DOWNLOAD_FAILED", @"Could not stage the downloaded backup.", nil); }
+  });
+#else
+  reject(@"PRACTICE_DISABLED", @"Development build required.", nil);
+#endif
+}
+
+- (void)discardVaultSnapshot:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      const auto path = journal_cloud_snapshot::filePath([NSTemporaryDirectory() fileSystemRepresentation], fileName.UTF8String);
+      journal_snapshot::check(unlink(path.c_str()) == 0 || errno == ENOENT);
+      resolve(@YES);
+    } catch (const std::exception &) { reject(@"VAULT_CLEANUP_FAILED", @"Could not remove the temporary backup.", nil); }
+  });
+}
+
+- (void)stageVaultSnapshot:(NSString *)owner vault:(NSString *)vault code:(NSString *)code wrapped:(NSString *)wrapped snapshot:(NSString *)snapshot manifest:(NSString *)manifest sources:(NSString *)sources resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      NSString *dir = [NSTemporaryDirectory() stringByStandardizingPath];
+      NSString *base = [NSURL fileURLWithPath:dir isDirectory:YES].absoluteString;
+      auto path = journal_cloud_snapshot::withArchiveCode(owner.UTF8String, vault.UTF8String, code.UTF8String,
+        wrapped.UTF8String, snapshot.UTF8String, [&](const std::string &secret) {
+          return journal_cloud_snapshot::stage(dir.fileSystemRepresentation, secret, JournalUTF8View(manifest),
+            journal_snapshot::sourcesFrom(sources.UTF8String, base.UTF8String), "");
+        });
+      resolve([NSString stringWithUTF8String:path.c_str()]);
+    } catch (const std::exception &) { reject(@"VAULT_STAGE_FAILED", @"Could not prepare this journal backup.", nil); }
+  });
+}
+
+- (void)previewVaultSnapshot:(NSString *)owner vault:(NSString *)vault code:(NSString *)code wrapped:(NSString *)wrapped snapshot:(NSString *)snapshot fileName:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self inspectVaultSnapshot:owner vault:vault code:code wrapped:wrapped snapshot:snapshot fileName:fileName prepareImport:NO resolve:resolve reject:reject];
+}
+
+- (void)prepareVaultSnapshotImport:(NSString *)owner vault:(NSString *)vault code:(NSString *)code wrapped:(NSString *)wrapped snapshot:(NSString *)snapshot fileName:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self inspectVaultSnapshot:owner vault:vault code:code wrapped:wrapped snapshot:snapshot fileName:fileName prepareImport:YES resolve:resolve reject:reject];
+}
+
+- (void)inspectVaultSnapshot:(NSString *)owner vault:(NSString *)vault code:(NSString *)code wrapped:(NSString *)wrapped snapshot:(NSString *)snapshot fileName:(NSString *)fileName prepareImport:(BOOL)prepareImport resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      auto result = journal_cloud_snapshot::withArchiveCode(owner.UTF8String, vault.UTF8String, code.UTF8String,
+        wrapped.UTF8String, snapshot.UTF8String, [&](const std::string &secret) {
+          return journal_cloud_snapshot::preview([NSTemporaryDirectory() fileSystemRepresentation], fileName.UTF8String, secret, prepareImport);
+        });
+      resolve([NSString stringWithUTF8String:result.c_str()]);
+    } catch (const std::exception &) { reject(@"VAULT_OPEN_FAILED", @"Could not open this journal backup.", nil); }
+  });
+}
+
 - (void)verifyLocalSnapshot:(NSString *)manifest sources:(NSString *)sources
                     resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
 #if DEBUG
@@ -653,7 +724,6 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 
 - (void)checkPickerPhoto:(NSString *)uri remainingBytes:(double)remainingBytes describe:(BOOL)describe
                         resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-#if DEBUG || JOURNAL_LOCAL_BACKUP_PREVIEW
 #if !DEBUG
   if (!describe) { reject(@"LOCAL_CHECK_DISABLED", @"Development build required", nil); return; }
 #endif
@@ -676,9 +746,6 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
       resolve(@(journal_picker::inspect(directory.fileSystemRepresentation, leaf, "", static_cast<long long>(remainingBytes))));
     }
   });
-#else
-  reject(@"LOCAL_CHECK_DISABLED", @"A development build is required.", nil);
-#endif
 }
 
 - (void)inspectLocalPickerPhoto:(NSString *)uri remainingBytes:(double)remainingBytes
@@ -907,6 +974,21 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
       resolve([NSString stringWithUTF8String:result.c_str()]);
     } catch (const std::exception &) {
       reject(@"VAULT_RECOVERY_FAILED", @"Could not sign the practice recovery request.", nil);
+    }
+  });
+#else
+  reject(@"JOURNAL_TRANSFER_DISABLED", @"Development build required", nil);
+#endif
+}
+
+- (void)wrapPracticeVaultForDevice:(NSString *)ownerId vaultId:(NSString *)vaultId code:(NSString *)code wrapped:(NSString *)wrapped resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+#if DEBUG
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      auto result = journal_vault_recovery::wrapPracticeVaultForDevice(ownerId.UTF8String, vaultId.UTF8String, code.UTF8String, wrapped.UTF8String);
+      resolve([NSString stringWithUTF8String:result.c_str()]);
+    } catch (const std::exception &) {
+      reject(@"VAULT_RECOVERY_FAILED", @"The recovery code or practice vault details did not match.", nil);
     }
   });
 #else

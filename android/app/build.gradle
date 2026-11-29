@@ -97,7 +97,7 @@ android {
         buildConfigField "boolean", "LOCAL_BACKUP_PREVIEW", (providers.gradleProperty("journalLocalBackupPreview").orNull == "true").toString()
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 5
+        versionCode 7
         versionName "1.0.3"
         resValue "string", "build_config_package", "app.journal.sifia"
         resValue "string", "facebook_app_id", facebookAppId

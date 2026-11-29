@@ -13,6 +13,19 @@ jest.mock('../../services/journalEncryptedStorageSpike', () => ({}));
 jest.mock('uuid', () => ({v4: jest.requireActual('node:crypto').randomUUID}));
 jest.mock('@op-engineering/op-sqlite', () => ({}));
 
+it('recovers the original photo after a different vault fails to open the download', () => {
+  const binary = process.env.JOURNAL_CLOUD_PRACTICE_HOST;
+  if (!binary) throw new Error('Set JOURNAL_CLOUD_PRACTICE_HOST to the compiled host fixture.');
+  const scratch = mkdtempSync(join(tmpdir(), 'journal-vault-photo-'));
+  try {
+    execFileSync(binary, ['vault-photo', scratch], {stdio: 'pipe'});
+    expect(readdirSync(join(scratch, 'sender'))).toEqual([]);
+    expect(readdirSync(join(scratch, 'receiver'))).toEqual([]);
+  } finally {
+    rmSync(scratch, {recursive: true, force: true});
+  }
+});
+
 it.each([false, true])('reopens the original journal entry with photo=%s', async hasPhoto => {
   const binary = process.env.JOURNAL_CLOUD_PRACTICE_HOST;
   if (!binary) throw new Error('Compile scripts/test-journal-cloud-practice.cpp and set JOURNAL_CLOUD_PRACTICE_HOST.');

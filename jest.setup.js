@@ -76,6 +76,7 @@ jest.mock('react-native-config', () => ({
 jest.mock('react-native-purchases', () => ({
   __esModule: true,
   LOG_LEVEL: {DEBUG: 'DEBUG', INFO: 'INFO'},
+  PURCHASES_ERROR_CODE: jest.requireActual('react-native-purchases/dist/errors').PURCHASES_ERROR_CODE,
   default: {
     setLogLevel: jest.fn(() => Promise.resolve()),
     configure: jest.fn(),
