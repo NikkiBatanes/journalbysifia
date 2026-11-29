@@ -221,6 +221,22 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       if (operation.rpc === 'journal_cloud_begin_subscriber_history') {
         return typeof data === 'string' && uuid.test(data) ? reply(200, {challengeId: data}) : reply(503, {error: 'Challenge unavailable'});
       }
+      if (operation.rpc === 'journal_cloud_authorize_subscriber_download') {
+        if (data === null) return reply(404, {error: 'Backup unavailable'});
+        if (!Number.isSafeInteger(data?.bytes) || data.bytes < 1 || data.bytes > binaryFileLimit ||
+            typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(data.sha256)) {
+          return reply(503, {error: 'Invalid backup metadata'});
+        }
+        const snapshotId = operation.params.p_snapshot!;
+        const path = 'journal-cloud-backups/' + user.id + '/' + snapshotId + '.bin';
+        const bytes = await readStoredFile(config, send, path, data.bytes);
+        if (bytes.length !== data.bytes || await sha256Hex(bytes) !== data.sha256)
+          return reply(409, {error: 'Stored backup could not be verified'});
+        return new Response(bytes, {headers: {
+          'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
+          'X-Journal-Snapshot-Id': snapshotId, 'X-Journal-SHA256': data.sha256,
+        }});
+      }
       if (!Array.isArray(data) || data.length > 10 || !data.every(row =>
         typeof row?.snapshotId === 'string' && uuid.test(row.snapshotId) && typeof row.createdAt === 'string' &&
         Number.isFinite(Date.parse(row.createdAt)) && Number.isSafeInteger(row.bytes) && row.bytes > 0)) {

@@ -122,6 +122,16 @@ export async function subscriberHistoryRequest(owner: string, audience: string, 
       p_owner: owner, p_fingerprint: await candidateFingerprint(publicKeyHex),
     }};
   }
+  if (action === 'download' && Object.keys(request).length === 5) {
+    const snapshot = request.snapshotId;
+    if (typeof snapshot !== 'string' || !uuid.test(snapshot) || typeof challengeId !== 'string' ||
+        !uuid.test(challengeId) || typeof signatureHex !== 'string') throw new Error('Invalid download proof');
+    const message = JSON.stringify(['journal-cloud/subscriber-download/v1', audience, owner, challengeId, snapshot]);
+    const fingerprint = await verifyDeviceMessage({publicKeyHex, signatureHex}, message);
+    return {rpc: 'journal_cloud_authorize_subscriber_download', params: {
+      p_owner: owner, p_fingerprint: '\\x' + fingerprint, p_challenge: challengeId, p_snapshot: snapshot,
+    }};
+  }
   if (action !== 'list' || Object.keys(request).length !== 4 || typeof challengeId !== 'string' ||
       !uuid.test(challengeId) || typeof signatureHex !== 'string') throw new Error('Invalid history proof');
   const message = JSON.stringify(['journal-cloud/subscriber-history/v1', audience, owner, challengeId]);

@@ -515,3 +515,44 @@ await historyCall({...listRequest, signatureHex: historySignature}, null, null, 
 await historyCall(listRequest, listRpc, {code: '42501'}, 403, 403);
 await historyCall(listRequest, listRpc, [{...version, bytes: 0}], 503);
 console.log('Subscriber history: challenge, signed listing, metadata filtering and rejection cases passed.');
+
+const restoreBytes = Buffer.from([9, 2, 8]);
+const restoreMetadata = {bytes: restoreBytes.length, sha256: createHash('sha256').update(restoreBytes).digest('hex')};
+const downloadSignature = sign('sha256', Buffer.from(JSON.stringify([
+  'journal-cloud/subscriber-download/v1', audience, owner, challenge, snapshot,
+])), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex');
+
+async function subscriberDownload({change, metadata = restoreMetadata, dbStatus = 200, bytes = restoreBytes,
+  expectedStatus = 200, expectedPaths = 3} = {}) {
+  const body = {...listRequest, action: 'download', snapshotId: snapshot, signatureHex: downloadSignature, ...change};
+  const paths = [];
+  const result = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
+    headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(body)}), config, async (url, init) => {
+    paths.push(url.pathname);
+    if (url.pathname === '/auth/v1/user') return Response.json({id: owner});
+    assert.equal(init.headers.Authorization, 'Bearer ' + config.serviceRoleKey);
+    if (url.pathname === '/rest/v1/rpc/journal_cloud_authorize_subscriber_download') {
+      assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + fingerprint,
+        p_challenge: challenge, p_snapshot: snapshot});
+      return Response.json(metadata, {status: dbStatus});
+    }
+    assert.equal(url.pathname, '/storage/v1/object/authenticated/journal-cloud-backups/' + owner + '/' + snapshot + '.bin');
+    return new Response(bytes);
+  }, 'subscriber-history');
+  assert.equal(result.status, expectedStatus);
+  assert.equal(paths.length, expectedPaths);
+  if (result.ok) {
+    assert.equal(result.headers.get('X-Journal-Snapshot-Id'), snapshot);
+    assert.equal(result.headers.get('X-Journal-SHA256'), restoreMetadata.sha256);
+    assert.equal(result.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), restoreBytes);
+  }
+}
+await subscriberDownload();
+await subscriberDownload({change: {snapshotId: crypto.randomUUID()}, expectedStatus: 403, expectedPaths: 1});
+await subscriberDownload({change: {signatureHex: subscriberSignature}, expectedStatus: 403, expectedPaths: 1});
+await subscriberDownload({metadata: {code: '42501'}, dbStatus: 403, expectedStatus: 403, expectedPaths: 2});
+await subscriberDownload({metadata: null, expectedStatus: 404, expectedPaths: 2});
+await subscriberDownload({metadata: {...restoreMetadata, bytes: 2097153}, expectedStatus: 503, expectedPaths: 2});
+await subscriberDownload({bytes: Buffer.from([0, 2, 8]), expectedStatus: 409});
+console.log('Subscriber download: 7 signed request, access, metadata and file verification scenarios passed.');
