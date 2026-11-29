@@ -22,7 +22,7 @@ const mockBillingOwner = jest.fn();
 jest.mock('../../config/environment', () => ({get ENV() { return mockSettings; }}));
 
 jest.mock('../../components/common/ThemedText', () => require('react-native').Text);
-jest.mock('@react-navigation/native', () => ({useNavigation: () => ({goBack: jest.fn()})}));
+jest.mock('@react-navigation/native', () => ({useNavigation: () => ({goBack: jest.fn()}), useFocusEffect: (cb: () => void) => require('react').useEffect(cb, [cb])}));
 const mockAuth = jest.fn((): {user: {id: string; email?: string; email_confirmed_at?: string} | null} => ({user: null}));
 jest.mock('../../context/IndustryStandardAuthContext', () => ({useAuth: () => mockAuth()}));
 jest.mock('react-native-safe-area-context', () => ({
@@ -267,6 +267,41 @@ describe('subscriber restore', () => {
     expect(await page.findByText(message)).toBeTruthy();
     expect(mockVerify).toHaveBeenCalledWith('owner');
   });
+  it('shows verified subscriber backups in place of the plan picker', async () => {
+    mockAccess.mockResolvedValueOnce('active');
+    const page = render(<JournalCloudScreen />);
+    expect(await page.findByText('Journal Cloud Active')).toBeTruthy();
+    expect(page.getByText('View recent backups')).toBeTruthy();
+    expect(page.queryByText('Choose a plan')).toBeNull();
+    expect(page.queryByText(/coming soon/i)).toBeNull();
+  });
+
+  it('offers a retry after a failed access check and shows restore-only access on success', async () => {
+    mockAccess.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('recovery_only');
+    const page = render(<JournalCloudScreen />);
+    const retry = await page.findByText('Check again');
+    expect(page.queryByText('Choose a plan')).toBeNull();
+    expect(page.queryByText('View recent backups')).toBeNull();
+    fireEvent.press(retry);
+    expect(await page.findByText('Recover your cloud backups')).toBeTruthy();
+    expect(page.getByText('View recent backups')).toBeTruthy();
+    expect(page.queryByText('Set up your first phone')).toBeNull();
+    expect(page.queryByText('Choose a plan')).toBeNull();
+  });
+
+  it('keeps the restore result when an earlier access check finishes later', async () => {
+    let finish!: (status: string) => void;
+    mockAccess.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    mockVerify.mockResolvedValueOnce('active');
+    const page = render(<JournalCloudScreen />);
+    expect(page.getByText('Checking your subscription…')).toBeTruthy();
+    expect(page.queryByText('Choose a plan')).toBeNull();
+    fireEvent.press(page.getByLabelText('Restore purchases'));
+    expect(await page.findByText('Journal Cloud Active')).toBeTruthy();
+    await act(async () => finish('inactive'));
+    expect(page.getByText('Journal Cloud Active')).toBeTruthy();
+  });
+
   it('keeps sandbox restores separate', async () => {
     mockRestore.mockResolvedValue({active: true, sandboxStore: 'APP_STORE'});
     const page = render(<JournalCloudScreen />);

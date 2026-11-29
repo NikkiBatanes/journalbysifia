@@ -17,7 +17,7 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 
 import HeaderCloseButton from '../components/common/HeaderCloseButton';
 import ThemedText from '../components/common/ThemedText';
-import {ENV} from '../config/environment';
+import {journalCloudAccountAccess} from '../services/journalCloudAccountAccess';
 import {useAuth} from '../context/IndustryStandardAuthContext';
 import {
   journalCloudBillingService,
@@ -27,7 +27,8 @@ import {
 } from '../services/journalCloudBillingService';
 import SubscriberFirstPhone from '../components/journal/SubscriberFirstPhone';
 import SubscriberBackupHistory from '../components/journal/SubscriberBackupHistory';
-import {readJournalCloudBackupAccess, restoreJournalCloudServerAccess} from '../services/journalCloudEntitlementService';
+import {useJournalCloudAccess} from '../hooks/useJournalCloudAccess';
+import {restoreJournalCloudServerAccess} from '../services/journalCloudEntitlementService';
 import {Colors} from '../theme/colors';
 import {triggerLightHaptic} from '../utils/haptics';
 import {Logger} from '../utils/ProductionLogger';
@@ -41,25 +42,25 @@ type CatalogIssue =
   | 'provider_unavailable'
   | null;
 
+const accessHeadings = {
+  inactive: ['Protect your journal with Journal Cloud', 'Get 5 GB to back up your entries, note blocks and compressed photos automatically. Sync across devices and restore your journal on a new phone.'],
+  active: ['Journal Cloud Active', 'Manage the backups in your private Journal Vault.'],
+  recovery_only: ['Recover your cloud backups', 'Your subscription has ended. You can restore existing backups during the 90-day recovery period.'],
+  checking: ['Journal Cloud', 'Checking your subscription…'],
+  unavailable: ['Journal Cloud', 'We couldn’t check your subscription. Reconnect and try again.'],
+} as const;
+
 const JournalCloudScreen: React.FC = () => {
   const {user} = useAuth();
-  const expectedEmail = Platform.select({
-    ios: 'journal-first-device-qa-26@example.org',
-    android: 'journal-first-android-qa-31@example.org',
-  });
-  const testerId = ENV.JOURNAL_CLOUD_STORE_TEST && expectedEmail &&
-    user?.email_confirmed_at && user.email === expectedEmail ? user.id : null;
-  const sandboxRestoreOnly = ENV.JOURNAL_CLOUD_STORE_TEST && Platform.OS === 'android' &&
-    Boolean(user?.email_confirmed_at) && user?.email === 'journal-recovery-qa-b343a0fd@example.org';
-  const restoreId = testerId ?? (user?.email_confirmed_at &&
-    (sandboxRestoreOnly || ENV.JOURNAL_CLOUD_PRODUCTION_RESTORE) ? user.id : null);
+  const {testerId, sandboxRestoreOnly, restoreId, subscriberId} = journalCloudAccountAccess(user);
   const pairedOwner = __DEV__ && user?.email_confirmed_at && (user.email === 'test@sifia.app'
     || isSavedNotePracticeAccount(user)) ? user.id : null;
-  return <JournalCloudPlans pairedOwner={pairedOwner} editQueue={__DEV__ && isSavedNotePracticeAccount(user)} key={user?.id ?? 'guest'} testerId={testerId} restoreId={restoreId}
+  return <JournalCloudPlans historyOwner={subscriberId} pairedOwner={pairedOwner} editQueue={__DEV__ && isSavedNotePracticeAccount(user)} key={user?.id ?? 'guest'} testerId={testerId} restoreId={restoreId}
     sandboxRestoreOnly={sandboxRestoreOnly} signedIn={Boolean(user)} />;
 };
 
-function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandboxRestoreOnly, signedIn}: {
+function JournalCloudPlans({historyOwner, pairedOwner, editQueue, testerId, restoreId, sandboxRestoreOnly, signedIn}: {
+  historyOwner: string | null;
   pairedOwner: string | null;
   editQueue: boolean;
   testerId: string | null;
@@ -86,19 +87,9 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
     return () => { mounted.current = false; };
   }, []);
 
-  const historyOwner = restoreId && !testerId && !sandboxRestoreOnly ? restoreId : null;
-  const [backupAccess, setBackupAccess] = useState<'active' | 'inactive' | 'recovery_only'>('inactive');
-  const accessRevision = useRef(0);
-  useEffect(() => {
-    if (!historyOwner) return;
-    const revision = ++accessRevision.current;
-    readJournalCloudBackupAccess(historyOwner).then(status => {
-      if (revision === accessRevision.current) setBackupAccess(status);
-    }).catch(() => {
-      if (revision === accessRevision.current) setBackupAccess('inactive');
-    });
-    return () => {accessRevision.current++;};
-  }, [historyOwner]);
+  const {access: backupAccess, refresh, acceptRestore} = useJournalCloudAccess(historyOwner);
+  const showPlans = backupAccess === 'inactive';
+  const canReadBackups = backupAccess === 'active' || backupAccess === 'recovery_only';
 
   async function checkout(action: 'purchase' | 'restore') {
     const owner = action === 'restore' ? restoreId : testerId;
@@ -139,8 +130,7 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
       const status = await restoreJournalCloudServerAccess(owner);
       if (!mounted.current || journalCloudBillingService.getAuthenticatedUserId() !== owner) return;
       if (historyOwner === owner && status !== 'retry_later') {
-        accessRevision.current++;
-        setBackupAccess(status);
+        acceptRestore(status);
       }
       if (status === 'retry_later') {
         setStoreMessage('A subscription check is already in progress. Try again in a minute.');
@@ -212,8 +202,8 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
   }, []);
 
   useEffect(() => {
-    loadPlans();
-  }, [loadPlans]);
+    if (showPlans) loadPlans();
+  }, [loadPlans, showPlans]);
 
   const openLegal = useCallback((url: string) => {
     triggerLightHaptic();
@@ -255,15 +245,17 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
           <Ionicons name="cloud-done-outline" size={42} color={Colors.sage} />
         </View>
         <ThemedText weight="bold" style={styles.title}>
-          Protect your journal with Journal Cloud
+          {accessHeadings[backupAccess][0]}
         </ThemedText>
-        <ThemedText style={styles.subtitle}>
-          Get 5 GB to back up your entries, note blocks and compressed photos
-          automatically. Sync across devices and restore your journal on a new phone.
-        </ThemedText>
+        <ThemedText style={styles.subtitle}>{accessHeadings[backupAccess][1]}</ThemedText>
+        {backupAccess === 'unavailable' && (
+          <TouchableOpacity accessibilityRole="button" onPress={refresh} style={styles.retryButton}>
+            <ThemedText weight="semiBold" style={styles.retryButtonText}>Check again</ThemedText>
+          </TouchableOpacity>
+        )}
 
-        {historyOwner && backupAccess === 'active' && <SubscriberFirstPhone key={historyOwner} owner={historyOwner} />}
-        {historyOwner && backupAccess !== 'inactive' && <SubscriberBackupHistory key={historyOwner} owner={historyOwner} />}
+        {historyOwner && backupAccess === 'active' && <SubscriberFirstPhone owner={historyOwner} />}
+        {historyOwner && canReadBackups && <SubscriberBackupHistory owner={historyOwner} />}
 
         {pairedOwner && <SessionNoteBackupHistory
           list={async () => {
@@ -281,168 +273,172 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
           }}
         />}
 
-        <ThemedText weight="semiBold" style={styles.sectionTitle}>
-          Choose a plan
-        </ThemedText>
-        <ThemedText style={styles.storePriceNote}>
-          {`Your ${storeName} shows the final price for your country.`}
-        </ThemedText>
+        {showPlans && (
+          <>
+            <ThemedText weight="semiBold" style={styles.sectionTitle}>
+              Choose a plan
+            </ThemedText>
+            <ThemedText style={styles.storePriceNote}>
+              {`Your ${storeName} shows the final price for your country.`}
+            </ThemedText>
 
-        {loading ? (
-          <View
-            style={styles.catalogState}
-            accessibilityLabel="Loading Journal Cloud prices">
-            <ActivityIndicator size="small" color={Colors.sage} />
-            <ThemedText style={styles.catalogStateText}>
-              Loading store prices…
-            </ThemedText>
-          </View>
-        ) : catalogIssue ? (
-          <View style={styles.catalogState}>
-            <ThemedText weight="semiBold" style={styles.catalogStateTitle}>
-              {`${storeName} prices aren't available right now`}
-            </ThemedText>
-            <ThemedText style={styles.catalogStateText}>
-              Pricing will appear here when the secure store connection is
-              ready. Your local journal is not affected.
-            </ThemedText>
-            {__DEV__ && (
-              <ThemedText style={styles.catalogDiagnosticText}>
-                {catalogIssue === 'not_configured'
-                  ? `Developer note: rebuild the ${
-                      Platform.OS === 'android' ? 'Android' : 'iOS'
-                    } app so the local RevenueCat public key is included.`
-                  : catalogIssue === 'catalog_incomplete'
-                  ? 'Developer note: the current offering is missing or does not contain both expected plans.'
-                  : `Developer note: ${storeName} or RevenueCat did not return the catalog. Check the debug log and retry.`}
-              </ThemedText>
-            )}
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel="Retry loading Journal Cloud prices"
-              activeOpacity={0.7}
-              onPress={() => {
-                triggerLightHaptic();
-                loadPlans();
-              }}
-              style={styles.retryButton}>
-              <ThemedText weight="semiBold" style={styles.retryButtonText}>
-                Retry
-              </ThemedText>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <View style={styles.plans}>
-            {plans.map(plan => {
-              const annual = plan.billingPeriod === 'annual';
-              const selected = plan.billingPeriod === selectedBillingPeriod;
-              return (
+            {loading ? (
+              <View
+                style={styles.catalogState}
+                accessibilityLabel="Loading Journal Cloud prices">
+                <ActivityIndicator size="small" color={Colors.sage} />
+                <ThemedText style={styles.catalogStateText}>
+                  Loading store prices…
+                </ThemedText>
+              </View>
+            ) : catalogIssue ? (
+              <View style={styles.catalogState}>
+                <ThemedText weight="semiBold" style={styles.catalogStateTitle}>
+                  {`${storeName} prices aren't available right now`}
+                </ThemedText>
+                <ThemedText style={styles.catalogStateText}>
+                  Pricing will appear here when the secure store connection is
+                  ready. Your local journal is not affected.
+                </ThemedText>
+                {__DEV__ && (
+                  <ThemedText style={styles.catalogDiagnosticText}>
+                    {catalogIssue === 'not_configured'
+                      ? `Developer note: rebuild the ${
+                          Platform.OS === 'android' ? 'Android' : 'iOS'
+                        } app so the local RevenueCat public key is included.`
+                      : catalogIssue === 'catalog_incomplete'
+                      ? 'Developer note: the current offering is missing or does not contain both expected plans.'
+                      : `Developer note: ${storeName} or RevenueCat did not return the catalog. Check the debug log and retry.`}
+                  </ThemedText>
+                )}
                 <TouchableOpacity
-                  key={plan.productIdentifier}
-                  accessibilityRole="radio"
-                  disabled={busy}
-                  accessibilityState={{selected, disabled: busy}}
-                  accessibilityLabel={`${annual ? 'Annual' : 'Monthly'} plan, ${
-                    plan.localizedPrice
-                  }`}
-                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry loading Journal Cloud prices"
+                  activeOpacity={0.7}
                   onPress={() => {
                     triggerLightHaptic();
-                    setSelectedBillingPeriod(plan.billingPeriod);
+                    loadPlans();
                   }}
-                  style={[
-                    styles.planCard,
-                    annual && styles.recommendedPlan,
-                    selected && styles.selectedPlanCard,
-                  ]}>
-                  <View style={styles.planHeading}>
-                    <View>
-                      <ThemedText weight="semiBold" style={styles.planTitle}>
-                        {annual ? 'Annual' : 'Monthly'}
-                      </ThemedText>
-                      <ThemedText style={styles.planCaption}>
-                        {annual
-                          ? 'Billed once each year'
-                          : 'Billed every month'}
-                      </ThemedText>
-                    </View>
-                    <View style={styles.planIndicators}>
-                      {annual && (
-                        <View style={styles.valueBadge}>
-                          <ThemedText
-                            weight="semiBold"
-                            style={styles.valueBadgeText}>
-                            BEST VALUE
+                  style={styles.retryButton}>
+                  <ThemedText weight="semiBold" style={styles.retryButtonText}>
+                    Retry
+                  </ThemedText>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={styles.plans}>
+                {plans.map(plan => {
+                  const annual = plan.billingPeriod === 'annual';
+                  const selected = plan.billingPeriod === selectedBillingPeriod;
+                  return (
+                    <TouchableOpacity
+                      key={plan.productIdentifier}
+                      accessibilityRole="radio"
+                      disabled={busy}
+                      accessibilityState={{selected, disabled: busy}}
+                      accessibilityLabel={`${annual ? 'Annual' : 'Monthly'} plan, ${
+                        plan.localizedPrice
+                      }`}
+                      activeOpacity={0.8}
+                      onPress={() => {
+                        triggerLightHaptic();
+                        setSelectedBillingPeriod(plan.billingPeriod);
+                      }}
+                      style={[
+                        styles.planCard,
+                        annual && styles.recommendedPlan,
+                        selected && styles.selectedPlanCard,
+                      ]}>
+                      <View style={styles.planHeading}>
+                        <View>
+                          <ThemedText weight="semiBold" style={styles.planTitle}>
+                            {annual ? 'Annual' : 'Monthly'}
+                          </ThemedText>
+                          <ThemedText style={styles.planCaption}>
+                            {annual
+                              ? 'Billed once each year'
+                              : 'Billed every month'}
                           </ThemedText>
                         </View>
-                      )}
-                      <Ionicons
-                        name={selected ? 'radio-button-on' : 'radio-button-off'}
-                        size={21}
-                        color={selected ? Colors.sage : Colors.textGray}
-                      />
-                    </View>
-                  </View>
-                  <View style={styles.priceRow}>
-                    <ThemedText weight="bold" style={styles.price}>
-                      {plan.localizedPrice}
-                    </ThemedText>
-                    <ThemedText style={styles.pricePeriod}>
-                      /{annual ? 'year' : 'month'}
-                    </ThemedText>
-                  </View>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+                        <View style={styles.planIndicators}>
+                          {annual && (
+                            <View style={styles.valueBadge}>
+                              <ThemedText
+                                weight="semiBold"
+                                style={styles.valueBadgeText}>
+                                BEST VALUE
+                              </ThemedText>
+                            </View>
+                          )}
+                          <Ionicons
+                            name={selected ? 'radio-button-on' : 'radio-button-off'}
+                            size={21}
+                            color={selected ? Colors.sage : Colors.textGray}
+                          />
+                        </View>
+                      </View>
+                      <View style={styles.priceRow}>
+                        <ThemedText weight="bold" style={styles.price}>
+                          {plan.localizedPrice}
+                        </ThemedText>
+                        <ThemedText style={styles.pricePeriod}>
+                          /{annual ? 'year' : 'month'}
+                        </ThemedText>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+
+            {selectedPlan && (
+              <TouchableOpacity
+                disabled={!testerId || busy}
+                accessibilityRole="button"
+                accessibilityState={{disabled: !testerId || busy, busy}}
+                accessibilityLabel={`Continue with ${selectedBillingPeriod}${testerId ? '' : ', not yet available'}`}
+                onPress={() => checkout('purchase')}
+                style={[styles.primaryButton, (!testerId || busy) && styles.disabledButton]}>
+                <ThemedText weight="semiBold" style={testerId && !busy ? styles.primaryButtonText : styles.disabledButtonText}>
+                  Continue with {selectedBillingPeriod === 'annual' ? 'Annual' : 'Monthly'}
+                  {testerId ? '' : ' · Coming soon'}
+                </ThemedText>
+              </TouchableOpacity>
+            )}
+
+            <View style={styles.accountExplanation}>
+              <Ionicons
+                name="person-circle-outline"
+                size={22}
+                color={Colors.sage}
+              />
+              <View style={styles.accountExplanationCopy}>
+                <ThemedText
+                  weight="semiBold"
+                  style={styles.accountExplanationTitle}>
+                  {signedIn
+                    ? 'Your Journal account'
+                    : 'An account for your backups'}
+                </ThemedText>
+                <ThemedText style={styles.accountExplanationText}>
+                  {testerId ? 'Confirm only a Sandbox purchase or a Google Play test payment method in the store sheet.' : signedIn
+                    ? 'When subscriptions open, your backups will belong to the account you’re signed in to.'
+                    : 'When subscriptions open, you can create an account here. Already use siFia? Sign in with that account.'}
+                </ThemedText>
+              </View>
+            </View>
+
+            <ThemedText style={styles.purchaseNotice}>
+              Your one-time app purchase includes journaling on this device.
+              Journal Cloud is optional.
+            </ThemedText>
+
+            <ThemedText style={styles.purchaseNotice}>
+              {testerId ? 'Internal store test. Sandbox purchases leave production cloud access closed.'
+                : 'This is a preview of Journal Cloud plans. Checkout and cloud backup will be available at launch.'}
+            </ThemedText>
+          </>
         )}
-
-        {selectedPlan && (
-          <TouchableOpacity
-            disabled={!testerId || busy}
-            accessibilityRole="button"
-            accessibilityState={{disabled: !testerId || busy, busy}}
-            accessibilityLabel={`Continue with ${selectedBillingPeriod}${testerId ? '' : ', not yet available'}`}
-            onPress={() => checkout('purchase')}
-            style={[styles.primaryButton, (!testerId || busy) && styles.disabledButton]}>
-            <ThemedText weight="semiBold" style={testerId && !busy ? styles.primaryButtonText : styles.disabledButtonText}>
-              Continue with {selectedBillingPeriod === 'annual' ? 'Annual' : 'Monthly'}
-              {testerId ? '' : ' · Coming soon'}
-            </ThemedText>
-          </TouchableOpacity>
-        )}
-
-        <View style={styles.accountExplanation}>
-          <Ionicons
-            name="person-circle-outline"
-            size={22}
-            color={Colors.sage}
-          />
-          <View style={styles.accountExplanationCopy}>
-            <ThemedText
-              weight="semiBold"
-              style={styles.accountExplanationTitle}>
-              {signedIn
-                ? 'Your Journal account'
-                : 'An account for your backups'}
-            </ThemedText>
-            <ThemedText style={styles.accountExplanationText}>
-              {testerId ? 'Confirm only a Sandbox purchase or a Google Play test payment method in the store sheet.' : signedIn
-                ? 'When subscriptions open, your backups will belong to the account you’re signed in to.'
-                : 'When subscriptions open, you can create an account here. Already use siFia? Sign in with that account.'}
-            </ThemedText>
-          </View>
-        </View>
-
-        <ThemedText style={styles.purchaseNotice}>
-          Your one-time app purchase includes journaling on this device.
-          Journal Cloud is optional.
-        </ThemedText>
-
-        <ThemedText style={styles.purchaseNotice}>
-          {testerId ? 'Internal store test. Sandbox purchases leave production cloud access closed.'
-            : 'This is a preview of Journal Cloud plans. Checkout and cloud backup will be available at launch.'}
-        </ThemedText>
 
         <TouchableOpacity
           disabled={!restoreId || busy}

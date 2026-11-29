@@ -1,3 +1,5 @@
+import {journalCloudAccountAccess} from '../services/journalCloudAccountAccess';
+import {journalCloudAccountRow, useJournalCloudAccess} from '../hooks/useJournalCloudAccess';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Logger } from '../utils/ProductionLogger';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -98,6 +100,9 @@ const LocalBackup = (__DEV__ || TurboModuleRegistry.get<import('../native/Native
 const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   const noteBlockPreferenceSnapshot = useNoteBlockPreferences();
   const { user, signOut, updatePreferences, preferences: savedPreferences, profile: savedProfile, updateProfile } = useAuth();
+  const {subscriberId: cloudOwner} = journalCloudAccountAccess(user);
+  const {access: cloudAccess} = useJournalCloudAccess(cloudOwner);
+  const cloudRow = journalCloudAccountRow(cloudAccess);
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const route = useRoute();
@@ -1508,14 +1513,14 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
             navigateFromRoot(navigation, 'JournalCloud');
           }}
           accessibilityRole="button"
-          accessibilityLabel="Explore optional Journal Cloud subscription">
+          accessibilityLabel={cloudRow.title} accessibilityHint={cloudRow.subtitle}>
           <View style={styles.menuIconBox}>
             <Ionicons name="cloud-outline" size={18} color={Colors.sage} />
           </View>
           <View style={styles.featureMenuCopy}>
-            <Text style={[styles.featureMenuTitle, font]}>Get Journal Cloud</Text>
+            <Text style={[styles.featureMenuTitle, font]}>{cloudRow.title}</Text>
             <Text style={[styles.featureMenuSubtitle, font]}>
-              Optional cloud backup, recovery and device sync
+              {cloudRow.subtitle}
             </Text>
           </View>
           <Ionicons name="chevron-forward" size={20} color={theme.colors.chevronColor} />
