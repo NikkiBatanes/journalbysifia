@@ -1,3 +1,4 @@
+import {DeviceEventEmitter} from 'react-native';
 import {uploadSubscriberBackup} from '../journalSubscriberBackupUpload';
 
 import {watchPendingSubscriberUpload} from '../journalSubscriberUploadRetry';
@@ -59,9 +60,17 @@ it('sends the selected encrypted bytes and clears the pending version only after
 it('retries an unconfirmed response with the exact same stored version', async () => {
   mockQueue.read.mockResolvedValue({snapshotId, ciphertext});
   mockFetch.mockResolvedValueOnce({ok: true, json: async () => ({status: 'stored', snapshotId, verifiedBytes: 2})});
-  await expect(uploadSubscriberBackup(owner)).rejects.toThrow('does not match');
-  expect(mockQueue.remove).not.toHaveBeenCalled();
-  await expect(uploadSubscriberBackup(owner)).resolves.toBe('stored');
+  const listener = jest.fn();
+  const subscription = DeviceEventEmitter.addListener('journalSubscriberBackupStored', listener);
+  try {
+    await expect(uploadSubscriberBackup(owner)).rejects.toThrow('does not match');
+    expect(mockQueue.remove).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+    await expect(uploadSubscriberBackup(owner)).resolves.toBe('stored');
+    expect(listener.mock.calls).toEqual([[owner]]);
+  } finally {
+    subscription.remove();
+  }
   expect(mockStage).not.toHaveBeenCalled();
   expect(mockFetch.mock.calls[1][1].body).toEqual(mockFetch.mock.calls[0][1].body);
 });

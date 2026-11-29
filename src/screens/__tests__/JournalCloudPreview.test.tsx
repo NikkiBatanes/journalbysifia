@@ -1,13 +1,15 @@
 import React from 'react';
-import {Platform} from 'react-native';
+import {AppState, DeviceEventEmitter, Platform} from 'react-native';
 import {act, fireEvent, render} from '@testing-library/react-native';
 import JournalCloudScreen from '../JournalCloudScreen';
 
 const mockSettings = {JOURNAL_CLOUD_STORE_TEST: false, JOURNAL_CLOUD_PRODUCTION_RESTORE: false};
 const mockVerify = jest.fn();
+const mockStorageUsage = jest.fn();
 const mockAccess = jest.fn().mockResolvedValue('inactive');
 jest.mock('../../services/journalSubscriberBackupHistory', () => ({listSubscriberBackups: jest.fn().mockResolvedValue([])}));
 jest.mock('../../services/journalCloudEntitlementService', () => ({
+  readSubscriberStorageUsage: (owner: string) => mockStorageUsage(owner),
   readJournalCloudBackupAccess: (owner: string) => mockAccess(owner),
   restoreJournalCloudServerAccess: (owner: string) => mockVerify(owner),
 }));
@@ -274,6 +276,52 @@ describe('subscriber restore', () => {
     expect(page.getByText('View recent backups')).toBeTruthy();
     expect(page.queryByText('Choose a plan')).toBeNull();
     expect(page.queryByText(/coming soon/i)).toBeNull();
+  });
+
+  it('backs up a note, refreshes its quota, and restores the selected version through the subscriber screen', async () => {
+    const owner = 'owner';
+    const code = 'ab'.repeat(32);
+    const note = {id: 'note-1', title: 'Retreat notes', selected_date: '2026-11-28'};
+    const backup = {snapshotId: 'archive-1', bytes: 2048, createdAt: '2026-11-28T12:00:00Z'};
+    let stored = false;
+    mockAccess.mockResolvedValueOnce('active');
+    mockStorageUsage.mockImplementation(async () => ({allocated: stored ? backup.bytes : 0, limit: 5368709120}));
+    jest.requireMock('../../services/journalSubscriberEnrollment').hasConfirmedSubscriberEnrollment.mockResolvedValueOnce(true);
+    jest.doMock('../../services/journalSavedSessionNoteSnapshot', () => ({listSavedSessionNotes: async () => [note]}));
+    const upload = jest.requireMock('../../services/journalSubscriberBackupUpload').uploadSubscriberBackup;
+    upload.mockImplementationOnce(async () => {
+      stored = true;
+      DeviceEventEmitter.emit('journalSubscriberBackupStored', owner);
+      return 'stored';
+    });
+    jest.requireMock('../../services/journalSubscriberBackupHistory').listSubscriberBackups
+      .mockImplementationOnce(async () => stored ? [backup] : []);
+    mockPreviewBackup.mockResolvedValueOnce({records: 1, photos: 1, sessionNote: {title: note.title, date: note.selected_date}});
+    mockRestoreCopy.mockResolvedValueOnce({added: true});
+    const previousState = AppState.currentState;
+    AppState.currentState = 'active';
+    try {
+      const page = render(<JournalCloudScreen />);
+      await page.findByText('0 B of 5 GB used, including pending uploads');
+      fireEvent.press(await page.findByText('Choose a Session Note'));
+      fireEvent.press(await page.findByText('Retreat notes · 2026-11-28'));
+      fireEvent.changeText(page.getByLabelText('Recovery code for upload'), code);
+      fireEvent.press(page.getByText('Back up selected note'));
+      await page.findByText('2 KB of 5 GB used, including pending uploads');
+      expect(upload).toHaveBeenCalledWith(owner, {note, code});
+      fireEvent.press(page.getByText('View recent backups'));
+      fireEvent.press(await page.findByText(/ · 2 KB$/));
+      fireEvent.changeText(page.getByLabelText('Backup recovery code'), code);
+      fireEvent.press(page.getByText('Preview backup'));
+      await page.findByText('Backup contents · 1 entry · 1 photo');
+      fireEvent.press(page.getByText('Restore as a separate note'));
+      await page.findByText('Recovered copy saved to your journal.');
+      expect(mockRestoreCopy).toHaveBeenCalledWith(owner, backup, code, expect.any(Function));
+    } finally {
+      AppState.currentState = previousState;
+      mockStorageUsage.mockReset();
+      jest.dontMock('../../services/journalSavedSessionNoteSnapshot');
+    }
   });
 
   it('offers a retry after a failed access check and shows restore-only access on success', async () => {

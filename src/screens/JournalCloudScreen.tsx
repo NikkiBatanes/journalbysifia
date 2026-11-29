@@ -27,7 +27,7 @@ import {
 } from '../services/journalCloudBillingService';
 import SubscriberFirstPhone from '../components/journal/SubscriberFirstPhone';
 import SubscriberBackupHistory from '../components/journal/SubscriberBackupHistory';
-import {useJournalCloudAccess} from '../hooks/useJournalCloudAccess';
+import {useJournalCloudAccess, useSubscriberStorageLabel} from '../hooks/useJournalCloudAccess';
 import {restoreJournalCloudServerAccess} from '../services/journalCloudEntitlementService';
 import {Colors} from '../theme/colors';
 import {triggerLightHaptic} from '../utils/haptics';
@@ -88,6 +88,7 @@ function JournalCloudPlans({historyOwner, pairedOwner, editQueue, testerId, rest
   }, []);
 
   const {access: backupAccess, refresh, acceptRestore} = useJournalCloudAccess(historyOwner);
+  const storageLabel = useSubscriberStorageLabel(backupAccess === 'active' ? historyOwner : null);
   const showPlans = backupAccess === 'inactive';
   const canReadBackups = backupAccess === 'active' || backupAccess === 'recovery_only';
 
@@ -248,6 +249,7 @@ function JournalCloudPlans({historyOwner, pairedOwner, editQueue, testerId, rest
           {accessHeadings[backupAccess][0]}
         </ThemedText>
         <ThemedText style={styles.subtitle}>{accessHeadings[backupAccess][1]}</ThemedText>
+        {storageLabel && <ThemedText accessibilityLiveRegion="polite" style={styles.subtitle}>{storageLabel}</ThemedText>}
         {backupAccess === 'unavailable' && (
           <TouchableOpacity accessibilityRole="button" onPress={refresh} style={styles.retryButton}>
             <ThemedText weight="semiBold" style={styles.retryButtonText}>Check again</ThemedText>

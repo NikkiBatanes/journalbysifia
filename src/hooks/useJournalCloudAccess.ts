@@ -1,4 +1,5 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useRef, useState} from 'react';
+import {DeviceEventEmitter} from 'react-native';
 import {useFocusEffect} from '@react-navigation/native';
 import {readJournalCloudBackupAccess, readSubscriberStorageUsage} from '../services/journalCloudEntitlementService';
 
@@ -45,22 +46,36 @@ function storageSize(bytes: number) {
   return `${Number(amount.toFixed(1))} ${units[unit]}`;
 }
 
+export function useSubscriberStorageLabel(activeOwner: string | null) {
+  const [storage, setStorage] = useState<{owner: string; label: string} | null>(null);
+  useFocusEffect(useCallback(() => {
+    setStorage(null);
+    if (!activeOwner) return;
+    let revision = 0;
+    async function refresh(owner: string) {
+      const request = ++revision;
+      try {
+        const {allocated, limit} = await readSubscriberStorageUsage(owner);
+        if (request === revision) setStorage({owner, label: `${storageSize(allocated)} of ${storageSize(limit)} used, including pending uploads`});
+      } catch {
+        if (request === revision) setStorage(null);
+      }
+    }
+    const subscription = DeviceEventEmitter.addListener('journalSubscriberBackupStored', (owner: string) => {
+      if (owner === activeOwner) void refresh(owner);
+    });
+    void refresh(activeOwner);
+    return () => { revision++; subscription.remove(); };
+  }, [activeOwner]));
+  return storage && storage.owner === activeOwner ? storage.label : null;
+}
+
 export function useJournalCloudAccountRow(owner: string | null) {
   const {access} = useJournalCloudAccess(owner);
-  const [storage, setStorage] = useState<{owner: string; label: string} | null>(null);
-  useEffect(() => {
-    setStorage(null);
-    if (!owner || access !== 'active') return;
-    let current = true;
-    readSubscriberStorageUsage(owner).then(({allocated, limit}) => {
-      if (current) setStorage({owner, label: `${storageSize(allocated)} of ${storageSize(limit)} used, including pending uploads`});
-    }).catch(() => { /* Account status is still available when the usage check fails. */ });
-    return () => { current = false; };
-  }, [owner, access]);
-
+  const label = useSubscriberStorageLabel(access === 'active' ? owner : null);
   switch (access) {
     case 'active':
-      return {title: 'Journal Cloud Active', subtitle: storage && storage.owner === owner ? storage.label : 'Manage your cloud backups'};
+      return {title: 'Journal Cloud Active', subtitle: label ?? 'Manage your cloud backups'};
     case 'recovery_only':
       return {title: 'Recover cloud backups', subtitle: 'Restore backups during your 90-day recovery period'};
     case 'checking':

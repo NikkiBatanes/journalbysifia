@@ -1,16 +1,21 @@
+import {DeviceEventEmitter} from 'react-native';
 import {act, renderHook, waitFor} from '@testing-library/react-native';
-import {useJournalCloudAccountRow} from '../useJournalCloudAccess';
+import {useJournalCloudAccountRow, useSubscriberStorageLabel} from '../useJournalCloudAccess';
 
 const mockAccess = jest.fn();
 const mockUsage = jest.fn();
+let mockFocused = true;
 jest.mock('../../services/journalCloudEntitlementService', () => ({
   readJournalCloudBackupAccess: (owner: string) => mockAccess(owner),
   readSubscriberStorageUsage: (owner: string) => mockUsage(owner),
 }));
 jest.mock('@react-navigation/native', () => ({
-  useFocusEffect: (effect: () => void) => require('react').useEffect(effect, [effect]),
+  useFocusEffect: (effect: () => void) => require('react').useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]),
 }));
-beforeEach(() => jest.resetAllMocks());
+beforeEach(() => {
+  mockFocused = true;
+  jest.resetAllMocks();
+});
 
 it.each([[335544320, '320 MB'], [0, '0 B']])('shows the server quota for %i bytes', async (allocated, label) => {
   mockAccess.mockResolvedValue('active');
@@ -40,4 +45,32 @@ it('keeps active access visible when the usage service is unavailable', async ()
   const page = renderHook(() => useJournalCloudAccountRow('owner'));
   await waitFor(() => expect(page.result.current.subtitle).toBe('Manage your cloud backups'));
   expect(page.result.current.title).toBe('Journal Cloud Active');
+});
+
+it('keeps the latest quota when a confirmed upload overtakes the initial read', async () => {
+  let finish!: (usage: {allocated: number; limit: number}) => void;
+  mockAccess.mockResolvedValue('active');
+  mockUsage.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
+  mockUsage.mockResolvedValueOnce({allocated: 4096, limit: 5368709120});
+  const page = renderHook(() => useJournalCloudAccountRow('owner'));
+  await waitFor(() => expect(mockUsage).toHaveBeenCalledTimes(1));
+  act(() => DeviceEventEmitter.emit('journalSubscriberBackupStored', 'other'));
+  expect(mockUsage).toHaveBeenCalledTimes(1);
+  await act(async () => { DeviceEventEmitter.emit('journalSubscriberBackupStored', 'owner'); });
+  await act(async () => finish({allocated: 0, limit: 5368709120}));
+  expect(page.result.current.subtitle).toBe('4 KB of 5 GB used, including pending uploads');
+});
+
+it('reads the current quota when returning after a backup on another screen', async () => {
+  const limit = 5368709120;
+  mockUsage.mockResolvedValueOnce({allocated: 0, limit}).mockResolvedValueOnce({allocated: 1024, limit});
+  const page = renderHook(() => useSubscriberStorageLabel('owner'));
+  await waitFor(() => expect(page.result.current).toContain('0 B of 5 GB'));
+  mockFocused = false;
+  page.rerender({});
+  act(() => DeviceEventEmitter.emit('journalSubscriberBackupStored', 'owner'));
+  expect(mockUsage).toHaveBeenCalledTimes(1);
+  mockFocused = true;
+  page.rerender({});
+  await waitFor(() => expect(page.result.current).toContain('1 KB of 5 GB'));
 });

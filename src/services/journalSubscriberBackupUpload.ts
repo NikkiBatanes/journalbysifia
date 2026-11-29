@@ -1,3 +1,4 @@
+import {DeviceEventEmitter} from 'react-native';
 import {toByteArray} from 'base64-js';
 import {ENV} from '../config/environment';
 import {rawDeviceSignature} from './journalDeviceSignature';
@@ -58,6 +59,7 @@ export function uploadSubscriberBackup(owner: string, selection?: Selection) {
       }
       await currentToken();
       await queue.remove(scope, snapshotId);
+      DeviceEventEmitter.emit('journalSubscriberBackupStored', owner);
       return 'stored';
     } finally {
       queue.close();
