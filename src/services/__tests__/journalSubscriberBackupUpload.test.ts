@@ -1,5 +1,14 @@
 import {uploadSubscriberBackup} from '../journalSubscriberBackupUpload';
 
+import {watchPendingSubscriberUpload} from '../journalSubscriberUploadRetry';
+import type {NetInfoState} from '@react-native-community/netinfo';
+
+const mockListen = jest.fn();
+const mockEnrolled = jest.fn();
+jest.mock('@react-native-community/netinfo', () => ({
+  addEventListener: (listener: (state: NetInfoState) => void) => mockListen(listener),
+}));
+
 const owner = '550e8400-e29b-41d4-a716-446655440000';
 const snapshotId = 'ba6659d7-4c71-4789-94f8-238f60aba6fd';
 const challengeId = '87898c8a-7a7f-4877-b71b-b89c54c972ab';
@@ -16,7 +25,9 @@ jest.mock('../journalSubscriberConnection', () => ({subscriberConnection: () => 
   currentToken: mockSession, request: mockRequest, audience: 'journal-test',
 })}));
 jest.mock('../../config/environment', () => ({ENV: {SUPABASE_ANON_KEY: 'fixture'}}));
-jest.mock('../journalSubscriberEnrollment', () => ({enrolledSubscriberWrapper: async () => ({vaultId: 'vault'})}));
+jest.mock('../journalSubscriberEnrollment', () => ({enrolledSubscriberWrapper: async () => ({vaultId: 'vault'}),
+  hasConfirmedSubscriberEnrollment: (id: string) => mockEnrolled(id),
+}));
 jest.mock('../../native/NativeJournalArchiveCrypto', () => ({__esModule: true, default: mockNative}));
 jest.mock('../journalSavedSessionNoteSnapshot', () => ({withSavedSessionNote: (...args: unknown[]) => mockStage(...args)}));
 jest.mock('../journalSubscriberUploadQueue', () => ({openSubscriberUploadQueue: async () => mockQueue}));
@@ -73,4 +84,78 @@ it('checks the signed-in account again immediately before sending bytes', async 
 it('reports an empty retry without issuing a challenge', async () => {
   await expect(uploadSubscriberBackup(owner)).resolves.toBe('empty');
   expect(mockRequest).not.toHaveBeenCalled();
+});
+
+describe('automatic retry while Journal is open', () => {
+  const unsubscribe = jest.fn();
+  const connection = (reachable: boolean | null) => {
+    const listener = mockListen.mock.calls[mockListen.mock.calls.length - 1][0];
+    listener({isConnected: true, isInternetReachable: reachable});
+  };
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+  beforeEach(() => {
+    mockListen.mockReturnValue(unsubscribe);
+    mockEnrolled.mockResolvedValue(true);
+  });
+
+  it('finishes the saved version after a restart and leaves a confirmed backup alone on reconnect', async () => {
+    let saved: {snapshotId: string; ciphertext: string} | null = null;
+    mockQueue.save.mockImplementation(async (_scope, id, data) => {saved = {snapshotId: id, ciphertext: data};});
+    mockQueue.read.mockImplementation(async () => saved);
+    mockQueue.remove.mockImplementation(async () => {saved = null;});
+    mockFetch.mockRejectedValueOnce(new Error('connection interrupted'));
+    await expect(uploadSubscriberBackup(owner, selection)).rejects.toThrow();
+    const stop = watchPendingSubscriberUpload(owner);
+    connection(null);
+    connection(false);
+    expect(mockEnrolled).not.toHaveBeenCalled();
+    connection(true);
+    connection(true);
+    await settle();
+    expect(mockEnrolled).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[1][1].body).toEqual(mockFetch.mock.calls[0][1].body);
+    expect(mockQueue.remove).toHaveBeenCalledWith('journal-test/' + owner + '/vault/key', snapshotId);
+    expect(mockStage).toHaveBeenCalledTimes(1);
+    connection(false);
+    connection(true);
+    await settle();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    stop();
+    expect(unsubscribe).toHaveBeenCalled();
+  });
+
+  it('preserves a reconnect during a failed attempt without retrying in a loop', async () => {
+    mockQueue.read.mockResolvedValue({snapshotId, ciphertext});
+    let fail!: () => void;
+    mockFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => {fail = () => reject(new Error('offline'));}));
+    const stop = watchPendingSubscriberUpload(owner);
+    connection(true);
+    await settle();
+    connection(false);
+    connection(true);
+    connection(true);
+    fail();
+    await settle();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockQueue.remove).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it('skips unenrolled accounts and ignores a delayed enrollment check after sign-out or backgrounding', async () => {
+    mockEnrolled.mockResolvedValueOnce(false);
+    const stop = watchPendingSubscriberUpload(owner);
+    connection(true);
+    await settle();
+    expect(mockQueue.read).not.toHaveBeenCalled();
+    let confirm!: () => void;
+    mockEnrolled.mockImplementationOnce(() => new Promise(resolve => {confirm = () => resolve(true);}));
+    connection(false);
+    connection(true);
+    stop();
+    confirm();
+    await settle();
+    expect(mockQueue.read).not.toHaveBeenCalled();
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
 });

@@ -93,6 +93,8 @@ import {
   getPostAuthRedirect,
 } from './src/utils/postAuthRedirect';
 import {clearJournalDevelopmentDataOnce} from './src/dev/clearDevelopmentData';
+import {ENV} from './src/config/environment';
+import {watchPendingSubscriberUpload} from './src/services/journalSubscriberUploadRetry';
 import {journalCloudBillingService} from './src/services/journalCloudBillingService';
 
 // Hide debug notifications
@@ -245,6 +247,13 @@ function AppWithAuth({
         console.warn('[JournalCloudBilling] Identity synchronization failed', error);
       });
   }, [bootstrapping, user?.id]);
+
+  useEffect(() => {
+    if (ENV.JOURNAL_CLOUD_PRODUCTION_RESTORE && appState === 'active' &&
+        !bootstrapping && isAuthenticated && user?.email_confirmed_at && user.id) {
+      return watchPendingSubscriberUpload(user.id);
+    }
+  }, [appState, bootstrapping, isAuthenticated, user?.id, user?.email_confirmed_at]);
 
   useEffect(() => {
     if (!__DEV__ || bootstrapping || !isAuthenticated || appState !== 'active' || !user?.id) return;

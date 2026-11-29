@@ -41,7 +41,7 @@ export default function SubscriberNoteUpload({owner}: {owner: string}) {
       }
     } catch {
       if (mounted.current) setMessage(action === 'list' ? 'Couldn’t read the Session Notes on this phone.' :
-        'Backup unconfirmed. Check your connection and retry the pending backup. If none is pending, check your recovery code and the 2 MiB file limit.');
+        'Backup unconfirmed. Journal retries a pending backup when you reopen the app or reconnect. You can also tap Retry pending backup. If nothing is pending, check your recovery code and the 2 MiB file limit.');
     } finally {
       running.current = false;
       if (mounted.current) setBusy(false);
