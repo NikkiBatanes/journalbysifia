@@ -489,6 +489,25 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  override fun stageSubscriberDownload(ciphertext: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        promise.resolve(requireNotNull(nativePracticeVaultFile(reactApplicationContext.cacheDir.absolutePath, ciphertext, true)))
+      } catch (_: Exception) { promise.reject("VAULT_DOWNLOAD_FAILED", "Could not stage the downloaded backup.") }
+    }
+  }
+
+  override fun subscriberDownloadProof(ownerId: String, audience: String, challengeId: String, snapshotId: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        require(listOf(ownerId, challengeId, snapshotId).all { java.util.UUID.fromString(it).toString() == it })
+        require(audience.matches(Regex("[a-z0-9-]{1,100}")))
+        val message = """["journal-cloud/subscriber-download/v1","$audience","$ownerId","$challengeId","$snapshotId"]"""
+        deviceProof("app.journal.sifia.cloud.device.v1.$ownerId", false, byteArrayOf(), message, promise)
+      } catch (_: Exception) { promise.reject("PROOF_KEY", "Could not authorize the selected backup.") }
+    }
+  }
+
   override fun subscriberHistoryProof(ownerId: String, audience: String, challengeId: String, promise: Promise) {
     cryptoExecutor.execute {
       try {

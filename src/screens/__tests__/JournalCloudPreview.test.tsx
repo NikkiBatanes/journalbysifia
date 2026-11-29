@@ -11,6 +11,9 @@ jest.mock('../../services/journalCloudEntitlementService', () => ({
   readJournalCloudBackupAccess: (owner: string) => mockAccess(owner),
   restoreJournalCloudServerAccess: (owner: string) => mockVerify(owner),
 }));
+const mockPreviewBackup = jest.fn();
+jest.mock('../../services/journalSubscriberBackupPreview', () => ({previewSubscriberBackup: (...args: unknown[]) => mockPreviewBackup(...args)}));
+jest.mock('../../services/journalSubscriberEnrollment', () => ({startSubscriberEnrollment: jest.fn(), confirmSubscriberEnrollment: jest.fn()}));
 const mockPurchase = jest.fn();
 const mockRestore = jest.fn();
 const mockBillingOwner = jest.fn();
@@ -331,6 +334,31 @@ it('offers verified subscribers their backup history during ordinary expiry reco
     mockAuth.mockReturnValue({user: null});
     page.rerender(<JournalCloudScreen />);
     expect(page.queryByText('Recent cloud backups')).toBeNull();
+  } finally {
+    mockSettings.JOURNAL_CLOUD_PRODUCTION_RESTORE = false;
+    mockAuth.mockReturnValue({user: null});
+  }
+});
+
+it('previews the selected subscriber backup and clears it on sign out', async () => {
+  const backup = {snapshotId: 'test-version', bytes: 1500, createdAt: '2026-11-28T12:00:00Z'};
+  jest.requireMock('../../services/journalSubscriberBackupHistory').listSubscriberBackups.mockResolvedValueOnce([backup]);
+  mockPreviewBackup.mockResolvedValueOnce({records: 2, photos: 1});
+  mockSettings.JOURNAL_CLOUD_PRODUCTION_RESTORE = true;
+  mockAuth.mockReturnValue({user: {id: 'returning-owner', email_confirmed_at: 'confirmed'}});
+  mockAccess.mockResolvedValueOnce('recovery_only');
+  try {
+    const page = render(<JournalCloudScreen />);
+    fireEvent.press(await page.findByText('View recent backups'));
+    fireEvent.press(await page.findByText(/2 KB/i));
+    fireEvent.changeText(page.getByLabelText('Backup recovery code'), 'a'.repeat(64));
+    fireEvent.press(page.getByText('Preview backup'));
+    expect(await page.findByText('Backup contents · 2 entries · 1 photo')).toBeTruthy();
+    expect(mockPreviewBackup).toHaveBeenCalledWith('returning-owner', backup, 'a'.repeat(64));
+    expect(page.getByLabelText('Backup recovery code').props.value).toBe('');
+    mockAuth.mockReturnValue({user: null});
+    page.rerender(<JournalCloudScreen />);
+    expect(page.queryByText(/Backup contents/)).toBeNull();
   } finally {
     mockSettings.JOURNAL_CLOUD_PRODUCTION_RESTORE = false;
     mockAuth.mockReturnValue({user: null});

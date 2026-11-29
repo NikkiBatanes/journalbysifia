@@ -379,8 +379,9 @@ function verifySavedSessionNote(manifest: JournalBackupArchiveManifestV1, snapsh
   return {title: note.title || 'Session Note', date: note.selected_date, photos: manifest.assets.length};
 }
 
-export function inspectLocalSnapshotResult(result: string) {
-  const {backup, assets, totals, createdAt} = verifiedManifest(result);
+export function inspectLocalSnapshotResult(result: string, expectedSnapshotId?: string) {
+  const {backup, assets, totals, createdAt, snapshotId} = verifiedManifest(result);
+  if (expectedSnapshotId !== undefined && snapshotId !== expectedSnapshotId) throw new Error('Unexpected backup version');
   const plan = planJournalBackupRestore(backup);
   if (!plan.valid) {throw new Error('Invalid restore mapping');}
   const inventory = backup.inventory;

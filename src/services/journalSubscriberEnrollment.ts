@@ -25,6 +25,12 @@ async function readRecord(key: string): Promise<Record | null> {
   return record;
 }
 
+export async function enrolledSubscriberWrapper(owner: string, audience: string, publicKeyHex: string) {
+  const record = await readRecord(storageKey(audience, owner));
+  if (!record?.confirmed || record.publicKeyHex !== publicKeyHex) throw new Error('This phone needs Journal Cloud setup');
+  return record.wrapper;
+}
+
 type Connection = ReturnType<typeof subscriberConnection>;
 async function challenge(conn: Connection, publicKeyHex: string) {
   const response = await conn.request({action: 'challenge', publicKeyHex});

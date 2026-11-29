@@ -102,6 +102,10 @@ export interface Spec extends TurboModule {
     publicKeyHex: string, code: string, wrapped: string, fingerprint: string): Promise<string>;
   subscriberDeviceProof(ownerId: string, audience: string, challengeId: string, vaultId: string,
     commitment: string): Promise<{publicKeyHex: string; signatureDer: string}>;
+  stageSubscriberDownload(ciphertext: string): Promise<string>;
+  subscriberDownloadProof(ownerId: string, audience: string, challengeId: string, snapshotId: string): Promise<{
+    publicKeyHex: string; signatureDer: string;
+  }>;
   subscriberHistoryProof(ownerId: string, audience: string, challengeId: string): Promise<{
     publicKeyHex: string; signatureDer: string;
   }>;

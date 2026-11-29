@@ -597,15 +597,19 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 
 - (void)stagePracticeVaultDownload:(NSString *)ciphertext resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
 #if DEBUG
+  [self stageSubscriberDownload:ciphertext resolve:resolve reject:reject];
+#else
+  reject(@"PRACTICE_DISABLED", @"Development build required.", nil);
+#endif
+}
+
+- (void)stageSubscriberDownload:(NSString *)ciphertext resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(JournalArchiveCryptoQueue(), ^{
     try {
       const auto leaf = journal_cloud_snapshot::stagePracticeDownload(NSTemporaryDirectory().fileSystemRepresentation, JournalUTF8View(ciphertext));
       resolve([NSString stringWithUTF8String:leaf.c_str()]);
     } catch (const std::exception &) { reject(@"VAULT_DOWNLOAD_FAILED", @"Could not stage the downloaded backup.", nil); }
   });
-#else
-  reject(@"PRACTICE_DISABLED", @"Development build required.", nil);
-#endif
 }
 
 - (void)discardVaultSnapshot:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
@@ -956,6 +960,25 @@ static void DeviceProof(NSString *alias, BOOL create, NSData *bytes, NSString *m
       }
       DeviceProof([@"app.journal.sifia.cloud.device.v1." stringByAppendingString:ownerId], begin, [NSData data], message, resolve, reject);
     } catch (const std::exception &) { reject(@"PROOF_KEY", @"Could not access the device key for registration.", nil); }
+  });
+}
+
+- (void)subscriberDownloadProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId snapshotId:(NSString *)snapshotId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"];
+    if (!audience.length || audience.length > 100 || [audience rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) {
+      reject(@"PROOF_INPUT", @"Invalid download request.", nil);
+      return;
+    }
+    for (NSString *value in @[ownerId, challengeId, snapshotId]) {
+      if (![value isEqualToString:[[[NSUUID alloc] initWithUUIDString:value] UUIDString].lowercaseString]) {
+        reject(@"PROOF_INPUT", @"Invalid download identity.", nil);
+        return;
+      }
+    }
+    NSString *message = [NSString stringWithFormat:@"[\"journal-cloud/subscriber-download/v1\",\"%@\",\"%@\",\"%@\",\"%@\"]", audience, ownerId, challengeId, snapshotId];
+    DeviceProof([@"app.journal.sifia.cloud.device.v1." stringByAppendingString:ownerId], NO,
+      [NSData data], message, resolve, reject);
   });
 }
 

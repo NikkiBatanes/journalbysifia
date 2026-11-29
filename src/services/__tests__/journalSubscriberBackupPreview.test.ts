@@ -1,0 +1,64 @@
+import {previewSubscriberBackup} from '../journalSubscriberBackupPreview';
+
+const mockToken = jest.fn();
+const mockRequest = jest.fn();
+const mockNative = {
+  subscriberHistoryProof: jest.fn(), subscriberDownloadProof: jest.fn(),
+  stageSubscriberDownload: jest.fn(), previewVaultSnapshot: jest.fn(), discardVaultSnapshot: jest.fn(),
+};
+const mockWrapper = jest.fn();
+const mockInspect = jest.fn();
+jest.mock('../journalSubscriberConnection', () => ({subscriberConnection: () => ({
+  currentToken: mockToken, request: mockRequest, audience: 'journal-test',
+})}));
+jest.mock('../../config/environment', () => ({ENV: {SUPABASE_ANON_KEY: 'fixture'}}));
+jest.mock('../journalSubscriberEnrollment', () => ({enrolledSubscriberWrapper: (...args: unknown[]) => mockWrapper(...args)}));
+jest.mock('../../native/NativeJournalArchiveCrypto', () => ({__esModule: true, default: mockNative}));
+jest.mock('../../dev/prepareJournalPhotoManifest', () => ({inspectLocalSnapshotResult: (...args: unknown[]) => mockInspect(...args)}));
+
+const owner = '550e8400-e29b-41d4-a716-446655440000';
+const snapshotId = 'ba6659d7-4c71-4789-94f8-238f60aba6fd';
+const challenge = '87898c8a-7a7f-4877-b71b-b89c54c972ab';
+const backup = {snapshotId, createdAt: '2026-11-29T00:00:00Z', bytes: 3};
+const code = 'b'.repeat(64);
+const originalFetch = global.fetch;
+const mockFetch = jest.fn();
+beforeEach(() => {
+  jest.resetAllMocks();
+  global.fetch = mockFetch;
+  mockToken.mockResolvedValue('session');
+  mockRequest.mockResolvedValue({challengeId: challenge});
+  mockNative.subscriberHistoryProof.mockResolvedValue({publicKeyHex: 'key'});
+  mockNative.subscriberDownloadProof.mockResolvedValue({publicKeyHex: 'key', signatureDer: '3006020101020102'});
+  mockWrapper.mockResolvedValue({vaultId: owner, wrapped: 'sealed'});
+  mockFetch.mockResolvedValue({ok: true, headers: {get: (key: string) =>
+    key === 'X-Journal-Snapshot-Id' ? snapshotId : 'application/octet-stream'}, arrayBuffer: async () => new Uint8Array([1,2,3]).buffer});
+  mockNative.stageSubscriberDownload.mockResolvedValue('temp-file');
+  mockNative.previewVaultSnapshot.mockResolvedValue('verified document');
+  mockInspect.mockReturnValue({records: 2, photos: 1});
+});
+afterEach(() => {global.fetch = originalFetch;});
+
+it('signs the selected version, opens it locally and removes the encrypted temporary file', async () => {
+  await expect(previewSubscriberBackup(owner, backup, code)).resolves.toEqual({records: 2, photos: 1});
+  expect(mockNative.subscriberDownloadProof).toHaveBeenCalledWith(owner, 'journal-test', challenge, snapshotId);
+  expect(mockFetch.mock.calls[0][1].body).not.toContain(code);
+  expect(mockNative.previewVaultSnapshot).toHaveBeenCalledWith(owner.replace(/-/g, ''), owner.replace(/-/g, ''), code,
+    'sealed', snapshotId.replace(/-/g, ''), 'temp-file');
+  expect(mockInspect).toHaveBeenCalledWith('verified document', snapshotId);
+  expect(mockNative.discardVaultSnapshot).toHaveBeenCalledWith('temp-file');
+});
+it('rejects a truncated file before staging', async () => {
+  await expect(previewSubscriberBackup(owner, {...backup, bytes: 4}, code)).rejects.toThrow('Incomplete');
+  expect(mockNative.stageSubscriberDownload).not.toHaveBeenCalled();
+});
+it('cleans up after a wrong code or damaged archive', async () => {
+  mockNative.previewVaultSnapshot.mockRejectedValue(new Error('Cannot decrypt'));
+  await expect(previewSubscriberBackup(owner, backup, code)).rejects.toThrow('Cannot decrypt');
+  expect(mockNative.discardVaultSnapshot).toHaveBeenCalledWith('temp-file');
+});
+it('discards the preview if the account changes during decryption', async () => {
+  mockNative.previewVaultSnapshot.mockImplementation(async () => {mockToken.mockRejectedValue(new Error('Account changed')); return 'document';});
+  await expect(previewSubscriberBackup(owner, backup, code)).rejects.toThrow('Account changed');
+  expect(mockNative.discardVaultSnapshot).toHaveBeenCalledWith('temp-file');
+});
