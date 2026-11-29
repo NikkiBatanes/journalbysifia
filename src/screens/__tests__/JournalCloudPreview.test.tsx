@@ -249,6 +249,7 @@ describe('subscriber restore', () => {
   it.each([
     ['inactive', 'No active Journal Cloud subscription was verified for this account.'],
     ['active', 'Journal Cloud subscription restored.'],
+    ['recovery_only', 'Your subscription has ended. Your existing backups are within the 90-day recovery period.'],
     ['retry_later', 'A subscription check is already in progress. Try again in a minute.'],
   ])('shows the server result for %s', async (status, message) => {
     mockVerify.mockResolvedValue(status);

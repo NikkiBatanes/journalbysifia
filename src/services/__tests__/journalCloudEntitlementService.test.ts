@@ -72,21 +72,22 @@ describe('restoring server access', () => {
     cloud.auth.getUser.mockResolvedValue({data: {user: {id: 'owner'}}});
   });
   it.each([
-    ['existing_records', false, 'inactive'],
-    ['recovered', true, 'active'],
+    ['existing_records', 'inactive', 'inactive'],
+    ['recovered', 'active', 'active'],
+    ['existing_records', 'recovery_only', 'recovery_only'],
   ])('uses the server eligibility result after %s', async (status, allowed, expected) => {
     cloud.functions.invoke.mockResolvedValue({data: {status}});
     const setHeader = jest.fn().mockResolvedValue({data: allowed});
     cloud.rpc.mockReturnValue({setHeader});
     expect(await restoreJournalCloudServerAccess('owner')).toBe(expected);
-    expect(cloud.rpc).toHaveBeenCalledWith('journal_cloud_has_upload_entitlement');
+    expect(cloud.rpc).toHaveBeenCalledWith('journal_cloud_subscriber_backup_access');
     expect(setHeader).toHaveBeenCalledWith('Authorization', 'Bearer test-session');
     expect(cloud.from).not.toHaveBeenCalled();
     expect(cloud.functions.invoke).toHaveBeenCalledWith('journal-cloud-restore-first-purchase', {
       headers: {Authorization: 'Bearer test-session'},
     });
   });
-  it.each([{data: null}, {data: false, error: new Error('offline')}])(
+  it.each([{data: null}, {data: true}, {data: false, error: new Error('offline')}])(
     'leaves the decision unresolved when the server check fails', async response => {
       cloud.functions.invoke.mockResolvedValue({data: {status: 'existing_records'}});
       cloud.rpc.mockReturnValue({setHeader: jest.fn().mockResolvedValue(response)});

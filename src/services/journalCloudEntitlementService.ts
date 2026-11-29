@@ -91,7 +91,7 @@ export const getJournalCloudServerEntitlement =
     );
   };
 
-export async function restoreJournalCloudServerAccess(owner: string): Promise<'active' | 'inactive' | 'retry_later'> {
+export async function restoreJournalCloudServerAccess(owner: string): Promise<'active' | 'inactive' | 'recovery_only' | 'retry_later'> {
   const {data: {session}, error: sessionError} = await supabase.auth.getSession();
   if (sessionError || !session || session.user.id !== owner) throw new Error('Journal account changed');
   const {data, error} = await supabase.functions.invoke('journal-cloud-restore-first-purchase', {
@@ -104,12 +104,13 @@ export async function restoreJournalCloudServerAccess(owner: string): Promise<'a
     throw new Error('Journal Cloud verification unavailable');
   }
   // Pin the final check to the same account even if sign-in changes mid-request.
-  // The database uses its own clock and the same eligibility rule as uploads.
+  // The database checks production billing evidence and the recovery deadline.
   const {data: current, error: authError} = await supabase.auth.getSession();
   if (authError || current.session?.user.id !== owner) throw new Error('Journal account changed');
-  const eligibility = await supabase.rpc('journal_cloud_has_upload_entitlement')
+  const eligibility = await supabase.rpc('journal_cloud_subscriber_backup_access')
     .setHeader('Authorization', 'Bearer ' + current.session.access_token);
   if (eligibility.error) throw eligibility.error;
-  if (typeof eligibility.data !== 'boolean') throw new Error('Journal Cloud verification unavailable');
-  return eligibility.data ? 'active' : 'inactive';
+  const status = eligibility.data;
+  if (status === 'active' || status === 'inactive' || status === 'recovery_only') return status;
+  throw new Error('Journal Cloud verification unavailable');
 }

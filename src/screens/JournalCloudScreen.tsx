@@ -129,6 +129,8 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
         setStoreMessage(status === 'inactive'
           ? storeResult + ' The server confirmed production cloud access is off.'
           : 'Unexpected result: production cloud access is active for this test account.');
+      } else if (status === 'recovery_only') {
+        setStoreMessage('Your subscription has ended. Your existing backups are within the 90-day recovery period.');
       } else {
         setStoreMessage(status === 'active'
           ? 'Journal Cloud subscription restored.'
