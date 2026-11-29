@@ -423,6 +423,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
         val maxBytes = 2 * 1024 * 1024 // Signed development rehearsal only.
         require(java.util.UUID.fromString(ownerId).toString() == ownerId && ciphertext.length <= 4 * ((maxBytes + 2) / 3))
         val withoutArchive = message.startsWith("[\"journal-cloud/download-practice/v1\",") ||
+          message.startsWith("[\"journal-cloud/subscriber-history/v1\",") ||
           message.startsWith("[\"journal-cloud/vault-recovery/v1\",") ||
           message.startsWith("[\"journal-cloud/first-device/v1\",") ||
           message.startsWith("[\"journal-cloud/lost-device/v1\",") ||

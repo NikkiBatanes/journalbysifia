@@ -884,6 +884,7 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
     const NSUInteger maxBytes = 2 * 1024 * 1024; // Signed development rehearsal only.
     NSData *bytes = ciphertext.length <= 4 * ((maxBytes + 2) / 3) ? [[NSData alloc] initWithBase64EncodedString:ciphertext options:0] : nil;
     BOOL withoutArchive = [message hasPrefix:@"[\"journal-cloud/download-practice/v1\","] ||
+      [message hasPrefix:@"[\"journal-cloud/subscriber-history/v1\","] ||
       [message hasPrefix:@"[\"journal-cloud/vault-recovery/v1\","] ||
       [message hasPrefix:@"[\"journal-cloud/first-device/v1\","] ||
       [message hasPrefix:@"[\"journal-cloud/lost-device/v1\","] ||

@@ -16,7 +16,7 @@ for (const [platform, path, end] of [
   assert.ok(start >= 0 && stop > start, platform + ' signing guard');
   const operations = implementation.slice(start, stop).match(/journal-cloud\/[a-z-]+\/v1/g) ?? [];
   assert.deepEqual(operations.sort(), [
-    'journal-cloud/download-practice/v1', 'journal-cloud/enroll-practice/v1', 'journal-cloud/first-device/v1', 'journal-cloud/lost-device/v1', 'journal-cloud/vault-recovery/v1',
+    'journal-cloud/download-practice/v1', 'journal-cloud/enroll-practice/v1', 'journal-cloud/first-device/v1', 'journal-cloud/lost-device/v1', 'journal-cloud/subscriber-history/v1', 'journal-cloud/vault-recovery/v1',
   ], platform + ' operations allowed without archive bytes');
 }
 
@@ -422,3 +422,37 @@ assert.equal(pairHistory.status, 200);
 assert.equal(historyCalls, 1);
 assert.deepEqual(await pairHistory.json(), {versions: []});
 console.log('Saved-note pair: signed history used the dedicated practice account and device.');
+
+const subscriberSignature = sign('sha256', Buffer.from(JSON.stringify([
+  'journal-cloud/subscriber-history/v1', audience, owner, challenge,
+])), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex');
+const listRequest = {action: 'list', publicKeyHex: proof.publicKeyHex, signatureHex: subscriberSignature, challengeId: challenge};
+const version = {snapshotId: snapshot, createdAt: '2026-11-29T12:00:00Z', bytes: 123};
+
+async function historyCall(body, rpc, responseData, expectedStatus, dbStatus = 200) {
+  let calls = 0;
+  const response = await handleJournalCloudPrepare(new Request(config.url, {
+    method: 'POST', headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(body),
+  }), config, async (url, init) => {
+    if (url.pathname === '/auth/v1/user') return Response.json({id: owner});
+    assert.equal(url.pathname, '/rest/v1/rpc/' + rpc);
+    assert.equal(init.headers.Authorization, 'Bearer test-service');
+    assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + fingerprint,
+      ...(body.action === 'list' ? {p_challenge: challenge} : {})});
+    calls++;
+    return Response.json(responseData, {status: dbStatus});
+  }, 'subscriber-history');
+  assert.equal(calls, rpc ? 1 : 0);
+  assert.equal(response.status, expectedStatus);
+  return response.json();
+}
+const beginRpc = 'journal_cloud_begin_subscriber_history';
+const listRpc = 'journal_cloud_list_subscriber_backups';
+assert.deepEqual(await historyCall({action: 'begin', publicKeyHex: proof.publicKeyHex}, beginRpc, challenge, 200), {challengeId: challenge});
+assert.deepEqual(await historyCall(listRequest, listRpc, [{...version, internal: 'private'}], 200), {versions: [version]});
+await historyCall({...listRequest, ownerId: owner}, null, null, 403);
+await historyCall({...listRequest, challengeId: crypto.randomUUID()}, null, null, 403);
+await historyCall({...listRequest, signatureHex: historySignature}, null, null, 403);
+await historyCall(listRequest, listRpc, {code: '42501'}, 403, 403);
+await historyCall(listRequest, listRpc, [{...version, bytes: 0}], 503);
+console.log('Subscriber history: challenge, signed listing, metadata filtering and rejection cases passed.');

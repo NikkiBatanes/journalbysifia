@@ -112,6 +112,25 @@ async function candidateFingerprint(publicKeyHex: string) {
   return '\\x' + Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
 }
 
+export async function subscriberHistoryRequest(owner: string, audience: string, value: unknown) {
+  if (!value || typeof value !== 'object') throw new Error('Invalid history request');
+  const request = value as Record<string, unknown>;
+  const {action, publicKeyHex, challengeId, signatureHex} = request;
+  if (typeof publicKeyHex !== 'string') throw new Error('Missing device key');
+  if (action === 'begin' && Object.keys(request).length === 2) {
+    return {rpc: 'journal_cloud_begin_subscriber_history', params: {
+      p_owner: owner, p_fingerprint: await candidateFingerprint(publicKeyHex),
+    }};
+  }
+  if (action !== 'list' || Object.keys(request).length !== 4 || typeof challengeId !== 'string' ||
+      !uuid.test(challengeId) || typeof signatureHex !== 'string') throw new Error('Invalid history proof');
+  const message = JSON.stringify(['journal-cloud/subscriber-history/v1', audience, owner, challengeId]);
+  const fingerprint = await verifyDeviceMessage({publicKeyHex, signatureHex}, message);
+  return {rpc: 'journal_cloud_list_subscriber_backups', params: {
+    p_owner: owner, p_fingerprint: '\\x' + fingerprint, p_challenge: challengeId,
+  }};
+}
+
 export async function replacementPracticeParams(owner: string, audience: string, value: unknown) {
   if (!value || typeof value !== 'object' || !uuid.test(owner) || !/^[a-z0-9-]{1,100}$/.test(audience))
     throw new Error('Invalid replacement request');

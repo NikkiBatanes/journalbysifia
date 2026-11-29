@@ -1,4 +1,4 @@
-import { firstDeviceRegistration, replacementPracticeParams, verifySnapshotProof, verifyPracticeDownload, verifyPracticeEnrollment, verifyPracticeRecovery, isPracticeRecoveryWrapper } from './journalSnapshotProof.ts';
+import { subscriberHistoryRequest, firstDeviceRegistration, replacementPracticeParams, verifySnapshotProof, verifyPracticeDownload, verifyPracticeEnrollment, verifyPracticeRecovery, isPracticeRecoveryWrapper } from './journalSnapshotProof.ts';
 
 type ServerConfig = { url: string; anonKey: string; serviceRoleKey: string; audience: string };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -140,7 +140,7 @@ async function checkedPracticeBytes(value: unknown, expected: number, digest: st
 }
 
 export async function handleJournalCloudPrepare(request: Request, config: ServerConfig, send = fetch,
-  mode: 'prepare' | 'practice-upload' | 'practice-download' | 'practice-enroll' | 'practice-recovery' | 'practice-replacement' | 'first-device' = 'prepare') {
+  mode: 'prepare' | 'practice-upload' | 'practice-download' | 'practice-enroll' | 'practice-recovery' | 'practice-replacement' | 'first-device' | 'subscriber-history' = 'prepare') {
   const upload = mode === 'practice-upload';
   const binaryUpload = upload && request.headers.get('Content-Type') === 'application/octet-stream';
   const maxBytes = binaryUpload ? binaryPracticeLimit : upload ? proofLimit + 4 * Math.ceil(practiceLimit / 3) : proofLimit;
@@ -173,6 +173,31 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
     const user = await auth.json();
     if (typeof user?.id !== 'string' || !uuid.test(user.id) || user.is_anonymous === true) {
       return reply(403, { error: 'Journal account required' });
+    }
+
+    if (mode === 'subscriber-history') {
+      let operation;
+      try {
+        operation = await subscriberHistoryRequest(user.id, config.audience, proof);
+      } catch {
+        return reply(403, {error: 'Device proof unavailable'});
+      }
+      const result = await send(new URL('/rest/v1/rpc/' + operation.rpc, config.url), {
+        method: 'POST', redirect: 'error',
+        headers: {apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey, 'Content-Type': 'application/json'},
+        body: JSON.stringify(operation.params),
+      });
+      const data = await result.json();
+      if (!result.ok) return reply(data?.code === '42501' ? 403 : 503, {error: 'Backup history unavailable'});
+      if (operation.rpc === 'journal_cloud_begin_subscriber_history') {
+        return typeof data === 'string' && uuid.test(data) ? reply(200, {challengeId: data}) : reply(503, {error: 'Challenge unavailable'});
+      }
+      if (!Array.isArray(data) || data.length > 10 || !data.every(row =>
+        typeof row?.snapshotId === 'string' && uuid.test(row.snapshotId) && typeof row.createdAt === 'string' &&
+        Number.isFinite(Date.parse(row.createdAt)) && Number.isSafeInteger(row.bytes) && row.bytes > 0)) {
+        return reply(503, {error: 'Invalid backup history'});
+      }
+      return reply(200, {versions: data.map(({snapshotId, createdAt, bytes}) => ({snapshotId, createdAt, bytes}))});
     }
 
     const firstDeviceTester = ['journal-first-device-qa-26@example.org', 'journal-first-android-qa-31@example.org'].includes(user.email) && Boolean(user.email_confirmed_at);
