@@ -1,5 +1,5 @@
 // Run "create | recover" as separate processes. The pipe carries synthetic test secrets.
-#include "../native/journal-archive/PracticeVaultRecovery.hpp"
+#include "../native/journal-archive/SubscriberEnrollment.hpp"
 #include <iostream>
 #include <unistd.h>
 #include <string>
@@ -7,12 +7,37 @@
 using namespace journal_vault_recovery;
 
 int main(int argc, char **argv) {
-  if (sodium_init() < 0 || argc != 2) return 2;
+  if (sodium_init() < 0 || argc < 2) return 2;
   VaultIdentity identity{{1}, {2}, 1};
   SecretKey vault, recovery;
   Envelope envelope{};
   std::array<unsigned char, crypto_hash_sha256_BYTES> fingerprint{};
   const std::string mode(argv[1]);
+  if (mode == "subscriber-proof" && argc == 7) {
+    const std::string owner = argv[2], audience = argv[3], challenge = argv[4], vaultId = argv[5], device = argv[6];
+    namespace subscriber = journal_subscriber_enrollment;
+    decodeHex(subscriber::uuidBytes(owner), identity.owner);
+    decodeHex(subscriber::uuidBytes(vaultId), identity.vault);
+    randombytes_buf(vault.bytes.data(), vault.bytes.size());
+    randombytes_buf(recovery.bytes.data(), recovery.bytes.size());
+    envelope = wrap(identity, vault, recovery);
+    crypto_hash_sha256(fingerprint.data(), vault.bytes.data(), vault.bytes.size());
+    auto proof = [&] {
+      return subscriber::confirm(owner, audience, challenge, vaultId, device, encodeHex(recovery.bytes),
+        encodeHex(envelope), encodeHex(fingerprint));
+    };
+    const auto validProof = proof();
+    recovery.bytes.front() ^= 1;
+    try { proof(); return 1; } catch (const std::runtime_error &) {}
+    recovery.bytes.front() ^= 1;
+    fingerprint.front() ^= 1;
+    try { proof(); return 1; } catch (const std::runtime_error &) {}
+    fingerprint.front() ^= 1;
+    std::cout << "{\"wrapped\":\"" << encodeHex(envelope) << "\",\"fingerprint\":\"" << encodeHex(fingerprint)
+              << "\",\"proof\":" << validProof << "}\n";
+    return 0;
+  }
+  if (argc != 2) return 2;
   if (mode == "create") {
     if (isatty(fileno(stdout))) return 2;
     randombytes_buf(vault.bytes.data(), vault.bytes.size());

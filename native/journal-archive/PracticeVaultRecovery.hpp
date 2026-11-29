@@ -34,11 +34,8 @@ inline void derivePracticeKey(const SecretKey &base, const char (&context)[9], S
 
 // Public verifier for a random 256-bit recovery code. The owner, vault and
 // envelope generation scope the key to this recovery identity.
-inline std::string practiceRecoveryProof(const std::string &ownerId,
+inline std::string recoveryVerifierOrSignature(const std::string &ownerId,
     const std::string &vaultId, const std::string &code, const std::string &message) {
-  requireRecovery(message.empty() || (message.size() <= 512 &&
-    (message.rfind("[\"journal-cloud/lost-device/v1\",", 0) == 0 ||
-     message.rfind("[\"journal-cloud/first-device/v1\",", 0) == 0)));
   requireRecovery(sodium_init() >= 0);
   VaultIdentity identity{{}, {}, 1};
   decodeHex(ownerId, identity.owner);
@@ -60,6 +57,14 @@ inline std::string practiceRecoveryProof(const std::string &ownerId,
   sodium_memzero(signingKey.data(), signingKey.size());
   requireRecovery(signedMessage);
   return message.empty() ? encodeHex(verifier) : encodeHex(signature);
+}
+
+inline std::string practiceRecoveryProof(const std::string &ownerId,
+    const std::string &vaultId, const std::string &code, const std::string &message) {
+  requireRecovery(message.empty() || (message.size() <= 512 &&
+    (message.rfind("[\"journal-cloud/lost-device/v1\",", 0) == 0 ||
+     message.rfind("[\"journal-cloud/first-device/v1\",", 0) == 0)));
+  return recoveryVerifierOrSignature(ownerId, vaultId, code, message);
 }
 
 inline std::string practiceRecoveryVerifier(const std::string &ownerId,

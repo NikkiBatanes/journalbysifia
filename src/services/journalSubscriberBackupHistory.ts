@@ -1,28 +1,11 @@
-import {ENV} from '../config/environment';
+import {subscriberConnection} from './journalSubscriberConnection';
 import {rawDeviceSignature} from './journalDeviceSignature';
-import {supabase} from './supabaseClient';
+import {journalUuid as uuid} from './journalRecoveryWrapper';
 
 export type SubscriberBackup = {snapshotId: string; createdAt: string; bytes: number};
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 export async function listSubscriberBackups(owner: string): Promise<SubscriberBackup[]> {
-  const audience = /^https:\/\/([a-z0-9-]{1,100})\.supabase\.co\/?$/.exec(ENV.SUPABASE_URL)?.[1];
-  if (!audience || !uuid.test(owner)) throw new Error('Backup history unavailable');
-
-  async function currentToken() {
-    const {data: {session}, error} = await supabase.auth.getSession();
-    if (error || session?.user.id !== owner || !session.access_token) throw new Error('Journal account changed');
-    return session.access_token;
-  }
-  async function request(body: Record<string, string>) {
-    const token = await currentToken();
-    const {data, error} = await supabase.functions.invoke('journal-cloud-subscriber-history', {
-      body, headers: {Authorization: 'Bearer ' + token},
-    });
-    if (error) throw error;
-    return data;
-  }
-
+  const {audience, currentToken, request} = subscriberConnection(owner, 'journal-cloud-subscriber-history');
   await currentToken();
   const native: typeof import('../native/NativeJournalArchiveCrypto').default =
     require('../native/NativeJournalArchiveCrypto').default;

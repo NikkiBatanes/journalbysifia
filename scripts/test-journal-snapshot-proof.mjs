@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { verifySnapshotProof } from '../supabase/functions/_shared/journalSnapshotProof.ts';
+import { execFileSync } from 'node:child_process';
+import { firstDeviceRegistration, verifySnapshotProof } from '../supabase/functions/_shared/journalSnapshotProof.ts';
 
 import { handleJournalCloudPrepare } from '../supabase/functions/_shared/journalCloudPrepareHandler.ts';
 
@@ -27,6 +28,19 @@ const snapshot = crypto.randomUUID();
 const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const { x, y } = publicKey.export({ format: 'jwk' });
 const rawKey = Buffer.concat([Buffer.from([4]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]);
+if (process.env.JOURNAL_ENROLLMENT_TEST_BINARY) {
+  const publicKeyHex = rawKey.toString('hex');
+  const {wrapped, fingerprint, proof: recovery} = JSON.parse(execFileSync(
+    process.env.JOURNAL_ENROLLMENT_TEST_BINARY, ['subscriber-proof', owner, audience, challenge, snapshot, publicKeyHex],
+    {encoding: 'utf8'}));
+  const message = JSON.stringify(['journal-cloud/subscriber-device/v1', audience, owner, challenge, snapshot, recovery.commitment]);
+  const request = {action: 'confirm', publicKeyHex, challengeId: challenge, wrapper: {vaultId: snapshot, wrapped, fingerprint},
+    verifierHex: recovery.verifierHex, recoverySignatureHex: recovery.recoverySignatureHex,
+    signatureHex: sign('sha256', Buffer.from(message), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex')};
+  const verified = await firstDeviceRegistration(owner, audience, request, 'subscriber-device');
+  assert.equal(verified.rpc, 'journal_cloud_confirm_subscriber_device');
+  assert.equal(verified.params.p_vault, snapshot);
+}
 const hash = 'aa'.repeat(32);
 const payload = JSON.stringify(['journal-cloud/prepare-snapshot/v1', audience, owner, challenge, snapshot, 123, hash]);
 const proof = {

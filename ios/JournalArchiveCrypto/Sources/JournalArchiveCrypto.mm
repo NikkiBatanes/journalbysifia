@@ -1,3 +1,4 @@
+#include "../../../native/journal-archive/SubscriberEnrollment.hpp"
 #include "../../../native/journal-archive/PracticeVaultRecovery.hpp"
 #include "../../../native/journal-archive/CloudPractice.hpp"
 #include "../../../native/journal-archive/SyntheticSharedTransfer.hpp"
@@ -914,6 +915,48 @@ static void DeviceProof(NSString *alias, BOOL create, NSData *bytes, NSString *m
     return [NSData dataWithBytes:hash length:sizeof(hash)];
   };
   resolve(@{@"publicKeyHex":hex(raw),@"fingerprint":hex(digest(raw)),@"digest":hex(digest(bytes)),@"signatureDer":hex(signature)});
+}
+
+- (void)createSubscriberVault:(NSString *)ownerId vaultId:(NSString *)vaultId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      auto value = journal_vault_recovery::practiceAccountRecovery(journal_subscriber_enrollment::uuidBytes(ownerId.UTF8String),
+        journal_subscriber_enrollment::uuidBytes(vaultId.UTF8String), "", "", true);
+      resolve([NSString stringWithUTF8String:value.c_str()]);
+    } catch (const std::exception &) { reject(@"VAULT_SETUP", @"Could not prepare this vault.", nil); }
+  });
+}
+
+- (void)subscriberRecoveryProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId vaultId:(NSString *)vaultId publicKeyHex:(NSString *)publicKeyHex code:(NSString *)code wrapped:(NSString *)wrapped fingerprint:(NSString *)fingerprint resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      auto value = journal_subscriber_enrollment::confirm(ownerId.UTF8String, audience.UTF8String, challengeId.UTF8String,
+        vaultId.UTF8String, publicKeyHex.UTF8String, code.UTF8String, wrapped.UTF8String, fingerprint.UTF8String);
+      resolve([NSString stringWithUTF8String:value.c_str()]);
+    } catch (const std::exception &) { reject(@"VAULT_PROOF", @"Could not confirm this recovery code.", nil); }
+  });
+}
+
+- (void)subscriberDeviceProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId vaultId:(NSString *)vaultId commitment:(NSString *)commitment resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      journal_subscriber_enrollment::uuidBytes(ownerId.UTF8String);
+      NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"];
+      BOOL begin = !challengeId.length && !vaultId.length && !commitment.length;
+      journal_vault_recovery::requireRecovery(audience.length && audience.length <= 100 &&
+        [audience rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound);
+      NSString *message = @"";
+      if (!begin) {
+        journal_subscriber_enrollment::uuidBytes(challengeId.UTF8String);
+        journal_subscriber_enrollment::uuidBytes(vaultId.UTF8String);
+        NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+        journal_vault_recovery::requireRecovery(commitment.length == 64 && [commitment rangeOfCharacterFromSet:hex.invertedSet].location == NSNotFound);
+        message = [NSString stringWithFormat:@"[\"journal-cloud/subscriber-device/v1\",\"%@\",\"%@\",\"%@\",\"%@\",\"%@\"]",
+          audience, ownerId, challengeId, vaultId, commitment];
+      }
+      DeviceProof([@"app.journal.sifia.cloud.device.v1." stringByAppendingString:ownerId], begin, [NSData data], message, resolve, reject);
+    } catch (const std::exception &) { reject(@"PROOF_KEY", @"Could not access the device key for registration.", nil); }
+  });
 }
 
 - (void)subscriberHistoryProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {

@@ -25,6 +25,7 @@ import {
   validateJournalCloudOffering,
   type JournalCloudPlanSnapshot,
 } from '../services/journalCloudBillingService';
+import SubscriberFirstPhone from '../components/journal/SubscriberFirstPhone';
 import SubscriberBackupHistory from '../components/journal/SubscriberBackupHistory';
 import {readJournalCloudBackupAccess, restoreJournalCloudServerAccess} from '../services/journalCloudEntitlementService';
 import {Colors} from '../theme/colors';
@@ -86,15 +87,15 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
   }, []);
 
   const historyOwner = restoreId && !testerId && !sandboxRestoreOnly ? restoreId : null;
-  const [canReadHistory, setCanReadHistory] = useState(false);
+  const [backupAccess, setBackupAccess] = useState<'active' | 'inactive' | 'recovery_only'>('inactive');
   const accessRevision = useRef(0);
   useEffect(() => {
     if (!historyOwner) return;
     const revision = ++accessRevision.current;
     readJournalCloudBackupAccess(historyOwner).then(status => {
-      if (revision === accessRevision.current) setCanReadHistory(status === 'active' || status === 'recovery_only');
+      if (revision === accessRevision.current) setBackupAccess(status);
     }).catch(() => {
-      if (revision === accessRevision.current) setCanReadHistory(false);
+      if (revision === accessRevision.current) setBackupAccess('inactive');
     });
     return () => {accessRevision.current++;};
   }, [historyOwner]);
@@ -139,7 +140,7 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
       if (!mounted.current || journalCloudBillingService.getAuthenticatedUserId() !== owner) return;
       if (historyOwner === owner && status !== 'retry_later') {
         accessRevision.current++;
-        setCanReadHistory(status === 'active' || status === 'recovery_only');
+        setBackupAccess(status);
       }
       if (status === 'retry_later') {
         setStoreMessage('A subscription check is already in progress. Try again in a minute.');
@@ -261,7 +262,8 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
           automatically. Sync across devices and restore your journal on a new phone.
         </ThemedText>
 
-        {historyOwner && canReadHistory && <SubscriberBackupHistory key={historyOwner} owner={historyOwner} />}
+        {historyOwner && backupAccess === 'active' && <SubscriberFirstPhone owner={historyOwner} />}
+        {historyOwner && backupAccess !== 'inactive' && <SubscriberBackupHistory key={historyOwner} owner={historyOwner} />}
 
         {pairedOwner && <SessionNoteBackupHistory
           list={async () => {

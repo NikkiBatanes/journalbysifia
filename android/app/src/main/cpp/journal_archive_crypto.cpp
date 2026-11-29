@@ -1,6 +1,7 @@
 #include "../../../../../native/journal-archive/ManagedPickerPhoto.hpp"
 #include "../../../../../native/journal-archive/LocalRestoreCursor.hpp"
 #include "../../../../../native/journal-archive/PickerPhotoDigest.hpp"
+#include "../../../../../native/journal-archive/SubscriberEnrollment.hpp"
 #include "../../../../../native/journal-archive/PracticeVaultRecovery.hpp"
 #include "../../../../../native/journal-archive/CloudPractice.hpp"
 #include "../../../../../native/journal-archive/SyntheticSharedTransfer.hpp"
@@ -499,6 +500,18 @@ static std::string readPracticeHex(JNIEnv *env, jstring value, size_t limit) {
   std::string result(length, '\0');
   env->GetStringUTFRegion(value, 0, env->GetStringLength(value), result.data());
   return result;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativeSubscriberRecoveryProof(
+    JNIEnv *env, jobject, jstring owner, jstring audience, jstring challenge, jstring vault,
+    jstring device, jstring code, jstring wrapped, jstring fingerprint) {
+  try {
+    auto proof = journal_subscriber_enrollment::confirm(readPracticeHex(env, owner, 36), readPracticeHex(env, audience, 100),
+      readPracticeHex(env, challenge, 36), readPracticeHex(env, vault, 36), readPracticeHex(env, device, 130),
+      readPracticeHex(env, code, 64), readPracticeHex(env, wrapped, 146), readPracticeHex(env, fingerprint, 64));
+    return env->NewStringUTF(proof.c_str());
+  } catch (const std::exception &) { return nullptr; }
 }
 
 extern "C" JNIEXPORT jstring JNICALL

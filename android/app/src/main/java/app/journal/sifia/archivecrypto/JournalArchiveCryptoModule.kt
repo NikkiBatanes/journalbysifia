@@ -453,6 +453,42 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
     })
   }
 
+  override fun createSubscriberVault(ownerId: String, vaultId: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        require(java.util.UUID.fromString(ownerId).toString() == ownerId && java.util.UUID.fromString(vaultId).toString() == vaultId)
+        promise.resolve(requireNotNull(nativePracticeAccountVaultRecovery(ownerId.replace("-", ""), vaultId.replace("-", ""), "", "", true)))
+      } catch (_: Exception) { promise.reject("VAULT_SETUP", "Could not prepare this vault.") }
+    }
+  }
+
+  private external fun nativeSubscriberRecoveryProof(ownerId: String, audience: String, challengeId: String,
+    vaultId: String, publicKeyHex: String, code: String, wrapped: String, fingerprint: String): String?
+
+  override fun subscriberRecoveryProof(ownerId: String, audience: String, challengeId: String,
+    vaultId: String, publicKeyHex: String, code: String, wrapped: String, fingerprint: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        promise.resolve(requireNotNull(nativeSubscriberRecoveryProof(ownerId, audience, challengeId, vaultId, publicKeyHex, code, wrapped, fingerprint)))
+      } catch (_: Exception) { promise.reject("VAULT_PROOF", "Could not confirm this recovery code.") }
+    }
+  }
+
+  override fun subscriberDeviceProof(ownerId: String, audience: String, challengeId: String, vaultId: String, commitment: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        require(java.util.UUID.fromString(ownerId).toString() == ownerId && audience.matches(Regex("[a-z0-9-]{1,100}")))
+        val begin = challengeId.isEmpty() && vaultId.isEmpty() && commitment.isEmpty()
+        val message = if (begin) "" else {
+          require(java.util.UUID.fromString(challengeId).toString() == challengeId && java.util.UUID.fromString(vaultId).toString() == vaultId)
+          require(commitment.matches(Regex("[0-9a-f]{64}")))
+          """["journal-cloud/subscriber-device/v1","$audience","$ownerId","$challengeId","$vaultId","$commitment"]"""
+        }
+        deviceProof("app.journal.sifia.cloud.device.v1.$ownerId", begin, byteArrayOf(), message, promise)
+      } catch (_: Exception) { promise.reject("PROOF_KEY", "Could not access the device key for registration.") }
+    }
+  }
+
   override fun subscriberHistoryProof(ownerId: String, audience: String, challengeId: String, promise: Promise) {
     cryptoExecutor.execute {
       try {
