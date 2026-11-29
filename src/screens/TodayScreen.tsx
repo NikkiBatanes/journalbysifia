@@ -8,6 +8,8 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { BookOpen, CalendarDays, Heart, Leaf, List, Moon, Pencil, Sparkles, Sun, Target } from 'lucide-react-native';
 import { differenceInCalendarDays, endOfWeek, format, isAfter, isSameDay, isYesterday, startOfDay, startOfWeek } from 'date-fns';
 
+import JournalCloudRecoveryReminder from '../components/dashboard/JournalCloudRecoveryReminder';
+import {journalCloudAccountAccess} from '../services/journalCloudAccountAccess';
 import WeeklyQuickLook from '../components/dashboard/WeeklyQuickLook';
 import WeeklyReviewCard from '../components/dashboard/WeeklyReviewCard';
 import ReviewOverviewCard from '../components/dashboard/ReviewOverviewCard';
@@ -137,6 +139,7 @@ const TodayScreen = () => {
   const sizeClasses = useIOSSizeClasses();
   const navigation = useNavigation();
   const { user, preferences: appPreferences, profile } = useAuth();
+  const {subscriberId} = journalCloudAccountAccess(user);
   const { showTabBar, setShowTabBar } = useScroll();
   const scrollRef = useRef<ScrollView>(null);
   const lastScrollYRef = useRef(0);
@@ -726,6 +729,8 @@ const TodayScreen = () => {
                 centered
               />
             </View>
+
+            {subscriberId && <JournalCloudRecoveryReminder key={subscriberId} owner={subscriberId} />}
 
             {/* Resolve the birthday before mounting the sequence so it cannot pop in after the other cards. */}
             {forMeDaySettings !== undefined && <Stagger prioritizeFirst={showForMeDay}>
