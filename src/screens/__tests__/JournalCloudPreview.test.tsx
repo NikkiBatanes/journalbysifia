@@ -13,7 +13,8 @@ jest.mock('../../services/journalCloudEntitlementService', () => ({
 }));
 const mockPreviewBackup = jest.fn();
 jest.mock('../../services/journalSubscriberBackupPreview', () => ({previewSubscriberBackup: (...args: unknown[]) => mockPreviewBackup(...args)}));
-jest.mock('../../services/journalSubscriberEnrollment', () => ({startSubscriberEnrollment: jest.fn(), confirmSubscriberEnrollment: jest.fn()}));
+jest.mock('../../services/journalSubscriberBackupUpload', () => ({uploadSubscriberBackup: jest.fn()}));
+jest.mock('../../services/journalSubscriberEnrollment', () => ({hasConfirmedSubscriberEnrollment: jest.fn(async () => false), startSubscriberEnrollment: jest.fn(), confirmSubscriberEnrollment: jest.fn()}));
 const mockPurchase = jest.fn();
 const mockRestore = jest.fn();
 const mockBillingOwner = jest.fn();

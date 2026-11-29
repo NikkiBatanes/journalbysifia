@@ -262,7 +262,7 @@ function JournalCloudPlans({pairedOwner, editQueue, testerId, restoreId, sandbox
           automatically. Sync across devices and restore your journal on a new phone.
         </ThemedText>
 
-        {historyOwner && backupAccess === 'active' && <SubscriberFirstPhone owner={historyOwner} />}
+        {historyOwner && backupAccess === 'active' && <SubscriberFirstPhone key={historyOwner} owner={historyOwner} />}
         {historyOwner && backupAccess !== 'inactive' && <SubscriberBackupHistory key={historyOwner} owner={historyOwner} />}
 
         {pairedOwner && <SessionNoteBackupHistory

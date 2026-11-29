@@ -1,3 +1,4 @@
+import {subscriberDeviceRequests} from './journalSubscriberDeviceRequests';
 import {fromByteArray} from 'base64-js';
 import {ENV} from '../config/environment';
 import {rawDeviceSignature} from './journalDeviceSignature';
@@ -6,7 +7,11 @@ import type {SubscriberBackup} from './journalSubscriberBackupHistory';
 import {subscriberConnection} from './journalSubscriberConnection';
 import {enrolledSubscriberWrapper} from './journalSubscriberEnrollment';
 
-export async function previewSubscriberBackup(owner: string, backup: SubscriberBackup, input: string) {
+export function previewSubscriberBackup(owner: string, backup: SubscriberBackup, input: string) {
+  return subscriberDeviceRequests.runExclusive(() => previewSubscriberBackupExclusive(owner, backup, input));
+}
+
+async function previewSubscriberBackupExclusive(owner: string, backup: SubscriberBackup, input: string) {
   const code = input.replace(/[\s-]/g, '').toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(code) || !journalUuid.test(backup.snapshotId) ||
       !Number.isSafeInteger(backup.bytes) || backup.bytes < 1 || backup.bytes > 2 * 1024 * 1024) {

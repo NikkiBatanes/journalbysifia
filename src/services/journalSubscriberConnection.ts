@@ -2,7 +2,7 @@ import {ENV} from '../config/environment';
 import {journalUuid as uuid} from './journalRecoveryWrapper';
 import {supabase} from './supabaseClient';
 
-export function subscriberConnection(owner: string, route: 'journal-cloud-subscriber-history' | 'journal-cloud-subscriber-device') {
+export function subscriberConnection(owner: string, route: 'journal-cloud-subscriber-history' | 'journal-cloud-subscriber-device' | 'journal-cloud-subscriber-upload') {
   const audience = /^https:\/\/([a-z0-9-]{1,100})\.supabase\.co\/?$/.exec(ENV.SUPABASE_URL)?.[1];
   if (!audience || !uuid.test(owner)) throw new Error('Invalid Journal account or project');
 

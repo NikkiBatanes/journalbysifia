@@ -6,7 +6,7 @@ import {confirmSubscriberEnrollment, startSubscriberEnrollment} from '../../../s
 
 jest.mock('../../common/ThemedText', () => require('react-native').Text);
 jest.mock('../../../services/journalSubscriberEnrollment', () => ({
-  startSubscriberEnrollment: jest.fn(), confirmSubscriberEnrollment: jest.fn(),
+  hasConfirmedSubscriberEnrollment: jest.fn(async () => false), startSubscriberEnrollment: jest.fn(), confirmSubscriberEnrollment: jest.fn(),
 }));
 
 it('hides the code while away and resumes the same first-phone setup when the user returns', async () => {

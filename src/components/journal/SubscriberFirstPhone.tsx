@@ -1,7 +1,8 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {AppState, Button, TextInput, View} from 'react-native';
+import SubscriberNoteUpload from './SubscriberNoteUpload';
 import ThemedText from '../common/ThemedText';
-import {confirmSubscriberEnrollment, startSubscriberEnrollment} from '../../services/journalSubscriberEnrollment';
+import {hasConfirmedSubscriberEnrollment, confirmSubscriberEnrollment, startSubscriberEnrollment} from '../../services/journalSubscriberEnrollment';
 
 type Setup = Awaited<ReturnType<typeof startSubscriberEnrollment>>;
 
@@ -16,6 +17,10 @@ export default function SubscriberFirstPhone({owner}: {owner: string}) {
   const revision = useRef(0);
 
   useEffect(() => {
+    const current = revision.current;
+    hasConfirmedSubscriberEnrollment(owner).then(confirmed => {
+      if (confirmed && revision.current === current) setRegistered(true);
+    }).catch(() => {});
     const sub = AppState.addEventListener('change', state => {
       setVisible(state === 'active');
       if (state !== 'active') setInput('');
@@ -51,7 +56,7 @@ export default function SubscriberFirstPhone({owner}: {owner: string}) {
   }
 
   if (!visible) return null;
-  if (registered) return <ThemedText>This phone completed Journal Cloud setup.</ThemedText>;
+  if (registered) return <View><ThemedText>This phone completed Journal Cloud setup.</ThemedText><SubscriberNoteUpload owner={owner} /></View>;
   return <View>
     <ThemedText weight="semiBold">Set up your first phone</ThemedText>
     {setup && <>

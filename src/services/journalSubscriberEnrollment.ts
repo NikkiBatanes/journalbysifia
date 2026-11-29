@@ -25,6 +25,12 @@ async function readRecord(key: string): Promise<Record | null> {
   return record;
 }
 
+export async function hasConfirmedSubscriberEnrollment(owner: string) {
+  const {audience, currentToken} = subscriberConnection(owner, 'journal-cloud-subscriber-device');
+  await currentToken();
+  return (await readRecord(storageKey(audience, owner)))?.confirmed === true;
+}
+
 export async function enrolledSubscriberWrapper(owner: string, audience: string, publicKeyHex: string) {
   const record = await readRecord(storageKey(audience, owner));
   if (!record?.confirmed || record.publicKeyHex !== publicKeyHex) throw new Error('This phone needs Journal Cloud setup');

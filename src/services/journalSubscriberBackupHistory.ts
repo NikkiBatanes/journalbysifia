@@ -1,10 +1,15 @@
+import {subscriberDeviceRequests} from './journalSubscriberDeviceRequests';
 import {subscriberConnection} from './journalSubscriberConnection';
 import {rawDeviceSignature} from './journalDeviceSignature';
 import {journalUuid as uuid} from './journalRecoveryWrapper';
 
 export type SubscriberBackup = {snapshotId: string; createdAt: string; bytes: number};
 
-export async function listSubscriberBackups(owner: string): Promise<SubscriberBackup[]> {
+export function listSubscriberBackups(owner: string) {
+  return subscriberDeviceRequests.runExclusive(() => listSubscriberBackupsExclusive(owner));
+}
+
+async function listSubscriberBackupsExclusive(owner: string): Promise<SubscriberBackup[]> {
   const {audience, currentToken, request} = subscriberConnection(owner, 'journal-cloud-subscriber-history');
   await currentToken();
   const native: typeof import('../native/NativeJournalArchiveCrypto').default =

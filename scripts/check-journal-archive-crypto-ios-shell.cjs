@@ -211,7 +211,12 @@ function inspectIosProvider(sources) {
     /(- \(void\)practiceDeviceProof:[^\n]+\{\n#if DEBUG\n)([^#]*)(#else\n)/,
     (_, signature, body, release) => signature + body.replace(/NSData\s*\*/g, '') + release,
   );
-  const withoutDeviceBuffers = withoutDebugProof.replace(
+  // The upload signer decodes only the size-bounded ciphertext argument in memory.
+  const withoutUploadBuffer = withoutDebugProof.replace(
+    'NSData *bytes = ciphertext.length <= 4 * ((2097152 + 2) / 3)\n      ? [[NSData alloc] initWithBase64EncodedString:ciphertext options:0] : nil;',
+    '',
+  );
+  const withoutDeviceBuffers = withoutUploadBuffer.replace(
     /static void DeviceProof\([\s\S]*?\n\}/,
     body => body.replace(/NSData\s*\*/g, ''),
   );

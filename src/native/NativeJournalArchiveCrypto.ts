@@ -103,6 +103,10 @@ export interface Spec extends TurboModule {
   subscriberDeviceProof(ownerId: string, audience: string, challengeId: string, vaultId: string,
     commitment: string): Promise<{publicKeyHex: string; signatureDer: string}>;
   stageSubscriberDownload(ciphertext: string): Promise<string>;
+  encodeSubscriberVaultFile(fileName: string): Promise<string>;
+  subscriberUploadProof(ownerId: string, audience: string, challengeId: string, snapshotId: string, ciphertext: string): Promise<{
+    publicKeyHex: string; digest: string; signatureDer: string;
+  }>;
   subscriberDownloadProof(ownerId: string, audience: string, challengeId: string, snapshotId: string): Promise<{
     publicKeyHex: string; signatureDer: string;
   }>;

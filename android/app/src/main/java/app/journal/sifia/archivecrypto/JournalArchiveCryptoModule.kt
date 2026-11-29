@@ -489,6 +489,29 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  override fun encodeSubscriberVaultFile(fileName: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        promise.resolve(requireNotNull(nativePracticeVaultFile(reactApplicationContext.cacheDir.absolutePath, fileName, false)))
+      } catch (_: Exception) { promise.reject("VAULT_EXPORT_FAILED", "Could not read this backup within the 2 MiB limit.") }
+    }
+  }
+
+  override fun subscriberUploadProof(ownerId: String, audience: String, challengeId: String, snapshotId: String, ciphertext: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        require(listOf(ownerId, challengeId, snapshotId).all { java.util.UUID.fromString(it).toString() == it })
+        require(audience.matches(Regex("[a-z0-9-]{1,100}")))
+        require(ciphertext.length <= 4 * ((2097152 + 2) / 3))
+        val bytes = android.util.Base64.decode(ciphertext, android.util.Base64.NO_WRAP)
+        require(bytes.size in 1..2097152)
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val message = """["journal-cloud/subscriber-upload/v1","$audience","$ownerId","$challengeId","$snapshotId",${bytes.size},"$digest"]"""
+        deviceProof("app.journal.sifia.cloud.device.v1.$ownerId", false, bytes, message, promise)
+      } catch (_: Exception) { promise.reject("PROOF_KEY", "Could not authorize the backup upload.") }
+    }
+  }
+
   override fun stageSubscriberDownload(ciphertext: String, promise: Promise) {
     cryptoExecutor.execute {
       try {

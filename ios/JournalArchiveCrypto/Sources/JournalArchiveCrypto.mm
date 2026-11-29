@@ -584,15 +584,19 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 
 - (void)encodePracticeVaultFile:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
 #if DEBUG
+  [self encodeSubscriberVaultFile:fileName resolve:resolve reject:reject];
+#else
+  reject(@"PRACTICE_DISABLED", @"Development build required.", nil);
+#endif
+}
+
+- (void)encodeSubscriberVaultFile:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(JournalArchiveCryptoQueue(), ^{
     try {
       const auto bytes = journal_cloud_snapshot::encodePracticeFile(NSTemporaryDirectory().fileSystemRepresentation, fileName.UTF8String);
       resolve([NSString stringWithUTF8String:bytes.c_str()]);
-    } catch (const std::exception &) { reject(@"VAULT_EXPORT_FAILED", @"Could not read this backup within the 2 MiB practice limit.", nil); }
+    } catch (const std::exception &) { reject(@"VAULT_EXPORT_FAILED", @"Could not read this backup within the 2 MiB backup limit.", nil); }
   });
-#else
-  reject(@"PRACTICE_DISABLED", @"Development build required.", nil);
-#endif
 }
 
 - (void)stagePracticeVaultDownload:(NSString *)ciphertext resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
@@ -960,6 +964,35 @@ static void DeviceProof(NSString *alias, BOOL create, NSData *bytes, NSString *m
       }
       DeviceProof([@"app.journal.sifia.cloud.device.v1." stringByAppendingString:ownerId], begin, [NSData data], message, resolve, reject);
     } catch (const std::exception &) { reject(@"PROOF_KEY", @"Could not access the device key for registration.", nil); }
+  });
+}
+
+- (void)subscriberUploadProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId snapshotId:(NSString *)snapshotId ciphertext:(NSString *)ciphertext resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"];
+    if (!audience.length || audience.length > 100 || [audience rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) {
+      reject(@"PROOF_INPUT", @"Invalid upload request.", nil);
+      return;
+    }
+    for (NSString *value in @[ownerId, challengeId, snapshotId]) {
+      if (![value isEqualToString:[[[NSUUID alloc] initWithUUIDString:value] UUIDString].lowercaseString]) {
+        reject(@"PROOF_INPUT", @"Invalid upload identity.", nil);
+        return;
+      }
+    }
+    NSData *bytes = ciphertext.length <= 4 * ((2097152 + 2) / 3)
+      ? [[NSData alloc] initWithBase64EncodedString:ciphertext options:0] : nil;
+    if (!bytes.length || bytes.length > 2097152) {
+      reject(@"PROOF_INPUT", @"Backup exceeds the upload limit.", nil);
+      return;
+    }
+    unsigned char digest[crypto_hash_sha256_BYTES];
+    char hex[crypto_hash_sha256_BYTES * 2 + 1];
+    crypto_hash_sha256(digest, (const unsigned char *)bytes.bytes, bytes.length);
+    sodium_bin2hex(hex, sizeof(hex), digest, sizeof(digest));
+    NSString *message = [NSString stringWithFormat:@"[\"journal-cloud/subscriber-upload/v1\",\"%@\",\"%@\",\"%@\",\"%@\",%lu,\"%s\"]",
+      audience, ownerId, challengeId, snapshotId, (unsigned long)bytes.length, hex];
+    DeviceProof([@"app.journal.sifia.cloud.device.v1." stringByAppendingString:ownerId], NO, bytes, message, resolve, reject);
   });
 }
 
