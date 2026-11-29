@@ -545,6 +545,12 @@ it.each(['edited', 'deleted'])('keeps an %s original intact when recovering an o
   jest.mocked(archive.restoreManagedPhotos).mockResolvedValue(true);
   jest.mocked(archive.accessManagedPhoto).mockResolvedValue('file:///restored/copy.png');
   const compare = () => compareLocalSnapshotResult(document, describe, false, 'saved-session-note-copy');
+  const beforeRestore = new Map(rows);
+  const changedSession = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Session changed'));
+  await expect((await compare()).confirm(changedSession)).rejects.toThrow('Session changed');
+  expect(rows).toEqual(beforeRestore);
+  expect(archive.restoreManagedPhotos).toHaveBeenCalledTimes(1);
+  jest.mocked(archive.restoreManagedPhotos).mockClear();
   const first = await compare();
   expect(first.count).toBe(1);
   await first.confirm();

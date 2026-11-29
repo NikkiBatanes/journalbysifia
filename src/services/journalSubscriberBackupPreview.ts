@@ -7,11 +7,34 @@ import type {SubscriberBackup} from './journalSubscriberBackupHistory';
 import {subscriberConnection} from './journalSubscriberConnection';
 import {enrolledSubscriberWrapper} from './journalSubscriberEnrollment';
 
+type Archive = typeof import('../native/NativeJournalArchiveCrypto').default;
+type Binding = readonly [string, string, string, string, string, string];
+
 export function previewSubscriberBackup(owner: string, backup: SubscriberBackup, input: string) {
-  return subscriberDeviceRequests.runExclusive(() => previewSubscriberBackupExclusive(owner, backup, input));
+  return subscriberDeviceRequests.runExclusive(() => withSubscriberDownload(owner, backup, input, async (archive, binding, currentToken) => {
+    const document = await archive.previewVaultSnapshot(...binding);
+    const {inspectLocalSnapshotResult}: typeof import('../dev/prepareJournalPhotoManifest') = require('../dev/prepareJournalPhotoManifest');
+    const {records, photos, sessionNote} = inspectLocalSnapshotResult(document, backup.snapshotId);
+    await currentToken();
+    return {records, photos, sessionNote};
+  }));
 }
 
-async function previewSubscriberBackupExclusive(owner: string, backup: SubscriberBackup, input: string) {
+export function restoreSubscriberNoteCopy(owner: string, backup: SubscriberBackup, input: string, stillSelected: () => boolean) {
+  return subscriberDeviceRequests.runExclusive(() => withSubscriberDownload(owner, backup, input, async (archive, binding, currentToken) => {
+    const checkOwner = async () => {
+      await currentToken();
+      if (!stillSelected()) throw new Error('Backup selection closed');
+    };
+    await checkOwner();
+    const {restoreSavedSessionNote}: typeof import('./journalSavedSessionNoteRestore') = require('./journalSavedSessionNoteRestore');
+    const document = await archive.prepareVaultSnapshotImport(...binding);
+    return restoreSavedSessionNote(document, backup.snapshotId, 'copy', checkOwner);
+  }));
+}
+
+async function withSubscriberDownload<T>(owner: string, backup: SubscriberBackup, input: string,
+  read: (archive: Archive, binding: Binding, currentToken: () => Promise<string>) => Promise<T>) {
   const code = input.replace(/[\s-]/g, '').toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(code) || !journalUuid.test(backup.snapshotId) ||
       !Number.isSafeInteger(backup.bytes) || backup.bytes < 1 || backup.bytes > 2 * 1024 * 1024) {
@@ -44,12 +67,8 @@ async function previewSubscriberBackupExclusive(owner: string, backup: Subscribe
   await currentToken();
   const leaf = await archive.stageSubscriberDownload(fromByteArray(bytes));
   try {
-    const document = await archive.previewVaultSnapshot(owner.replace(/-/g, ''), wrapper.vaultId.replace(/-/g, ''),
-      code, wrapper.wrapped, backup.snapshotId.replace(/-/g, ''), leaf);
-    const {inspectLocalSnapshotResult}: typeof import('../dev/prepareJournalPhotoManifest') = require('../dev/prepareJournalPhotoManifest');
-    const {records, photos} = inspectLocalSnapshotResult(document, backup.snapshotId);
-    await currentToken();
-    return {records, photos};
+    return await read(archive, [owner.replace(/-/g, ''), wrapper.vaultId.replace(/-/g, ''),
+      code, wrapper.wrapped, backup.snapshotId.replace(/-/g, ''), leaf], currentToken);
   } finally {
     await archive.discardVaultSnapshot(leaf);
   }

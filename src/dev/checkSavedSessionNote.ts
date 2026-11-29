@@ -1,8 +1,9 @@
+import {restoreSavedSessionNote} from '../services/journalSavedSessionNoteRestore';
 import {v4} from 'uuid';
 import * as practice from './prepareSignedPractice';
 import archive from '../native/NativeJournalArchiveCrypto';
 import {readFirstDeviceRecord, type RecoveryWrapper} from './firstDeviceVaultRecord';
-import {compareLocalSnapshotResult, mediaRestoreToken, inspectSavedSessionNoteDocument} from './prepareJournalPhotoManifest';
+import {inspectSavedSessionNoteDocument} from './prepareJournalPhotoManifest';
 import {vaultBinding, withSavedSessionNote, type Note} from '../services/journalSavedSessionNoteSnapshot';
 export {listSavedSessionNotes, type Note} from '../services/journalSavedSessionNoteSnapshot';
 
@@ -44,23 +45,12 @@ async function readSavedPracticeSessionNote(owner: string, snapshotId: string, i
     const document = addToJournal
       ? await archive.prepareVaultSnapshotImport(...binding, leaf)
       : await archive.previewVaultSnapshot(...binding, leaf);
-    const token = addToJournal ? mediaRestoreToken(document) : undefined;
-    try {
-      const note = inspectSavedSessionNoteDocument(document, snapshotId);
-      await practice.confirmPairedPracticeOwner(owner);
-      if (!addToJournal) return {note, added: false};
-      const review = await compareLocalSnapshotResult(document,
-        (uri, remaining) => archive.describeLocalPickerPhoto(uri, remaining), false, destination === 'copy' ? 'saved-session-note-copy' : 'saved-session-note');
-      if (review.count === 0 && review.groups.matching.length === 1) return {note, added: false};
-      if (review.count !== 1 || review.held || review.groups.backupOnly.length !== 1) {
-        throw new Error('This note could not be added. Check for a different version on this device.');
-      }
-      await practice.confirmPairedPracticeOwner(owner);
-      await review.confirm();
-      return {note, added: true};
-    } finally {
-      if (token) await archive.readLocalRestoreFrame(token, true);
+    if (addToJournal) {
+      return await restoreSavedSessionNote(document, snapshotId, destination, () => practice.confirmPairedPracticeOwner(owner));
     }
+    const note = inspectSavedSessionNoteDocument(document, snapshotId);
+    await practice.confirmPairedPracticeOwner(owner);
+    return {note, added: false};
   } finally {
     await archive.discardVaultSnapshot(leaf);
   }

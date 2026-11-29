@@ -320,7 +320,7 @@ export async function compareLocalSnapshotResult(document: string, describe: Fin
   additions.operationCounts.record += studies.length + routines.length + reviews.length + drafts.length;
   const count = additions.operationCounts.record;
   let available = count > 0;
-  return {groups, count, availableActivityCopies: prayerDrafts.availableCopies, includeActivityCopies, held: groups.backupOnly.length - count, importsPhotos: imports.size > 0, async confirm() {
+  return {groups, count, availableActivityCopies: prayerDrafts.availableCopies, includeActivityCopies, held: groups.backupOnly.length - count, importsPhotos: imports.size > 0, async confirm(checkOwner?: () => Promise<unknown>) {
     if (!available) {throw new Error('Compare this backup again.');}
     available = false;
     try {
@@ -332,9 +332,10 @@ export async function compareLocalSnapshotResult(document: string, describe: Fin
       }
       if (imports.size && token) {
         const sources = saved.assets.map(asset => [asset.byteLength, asset.sha256, imports.get(asset.assetId) ?? '-'].join('\t'));
+        await checkOwner?.();
         await restoreJournalPhotos(token, sources.join('\n'));
       }
-      return await addReviewedJournalEntries(storage, localJournalMutations, additions, before, uuid());
+      return await addReviewedJournalEntries(storage, localJournalMutations, additions, before, uuid(), checkOwner);
     } finally {
       before.clear();
     }
@@ -367,11 +368,16 @@ export function inspectSavedSessionNoteDocument(document: string, snapshotId: st
   return verifySavedSessionNote(verifiedManifest(document), snapshotId);
 }
 
+function restorableSessionNote(manifest: JournalBackupArchiveManifestV1) {
+  const notes = manifest.backup.inventory.reflectionRecords;
+  const note = notes[0];
+  if (manifest.totals.records === 1 && notes.length === 1 && note?.type === 'sermon' &&
+      !note.deleted && (isLocalEntry(note) || isEditedOfflineEntry(note))) return note;
+}
+
 function verifySavedSessionNote(manifest: JournalBackupArchiveManifestV1, snapshotId: string) {
-  const {inventory} = manifest.backup;
-  const note = inventory.reflectionRecords[0];
-  if (manifest.snapshotId !== snapshotId || manifest.totals.records !== 1 || inventory.reflectionRecords.length !== 1 ||
-      !note || note.type !== 'sermon' || note.deleted || !(isLocalEntry(note) || isEditedOfflineEntry(note))) {
+  const note = restorableSessionNote(manifest);
+  if (manifest.snapshotId !== snapshotId || !note) {
     throw new Error('This backup does not contain the selected Session Note.');
   }
   if (!planJournalBackupRestore(manifest.backup).valid) throw new Error('Invalid restore mapping');
@@ -380,7 +386,9 @@ function verifySavedSessionNote(manifest: JournalBackupArchiveManifestV1, snapsh
 }
 
 export function inspectLocalSnapshotResult(result: string, expectedSnapshotId?: string) {
-  const {backup, assets, totals, createdAt, snapshotId} = verifiedManifest(result);
+  const manifest = verifiedManifest(result);
+  const {backup, assets, totals, createdAt, snapshotId} = manifest;
+  const note = restorableSessionNote(manifest);
   if (expectedSnapshotId !== undefined && snapshotId !== expectedSnapshotId) throw new Error('Unexpected backup version');
   const plan = planJournalBackupRestore(backup);
   if (!plan.valid) {throw new Error('Invalid restore mapping');}
@@ -405,6 +413,7 @@ export function inspectLocalSnapshotResult(result: string, expectedSnapshotId?: 
   };
   return {
     createdAt, records: totals.records, photos: totals.assets, photoBytes: totals.assetBytes,
+    sessionNote: note ? {title: note.title || 'Session Note', date: note.selected_date} : undefined,
     entrySections: Object.entries(entrySections).filter(([, count]) => count > 0),
     fileOnlySections: Object.entries(fileOnlySections).filter(([, count]) => count > 0),
   };

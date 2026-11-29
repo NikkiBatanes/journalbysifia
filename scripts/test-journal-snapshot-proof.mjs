@@ -288,7 +288,7 @@ await downloadCase({binary: true, allowed: false, expected: 403, callsExpected: 
 file = Buffer.alloc(2 * 1024 * 1024 + 1);
 fileHash = createHash('sha256').update(file).digest('hex');
 await uploadCase({binary: true, status: 413, count: 1});
-if (destination) writeFileSync(destination, received, {flag: 'wx', mode: 0o600});
+assert.deepEqual(received, storedArchive);
 console.log('Binary practice transfer: 9 cases passed using simulated services.');
 
 const newPhone = generateKeyPairSync('ec', {namedCurve: 'prime256v1'});
@@ -543,9 +543,11 @@ async function subscriberDownload({change, metadata = restoreMetadata, dbStatus 
   assert.equal(paths.length, expectedPaths);
   if (result.ok) {
     assert.equal(result.headers.get('X-Journal-Snapshot-Id'), snapshot);
-    assert.equal(result.headers.get('X-Journal-SHA256'), restoreMetadata.sha256);
+    assert.equal(result.headers.get('X-Journal-SHA256'), metadata.sha256);
     assert.equal(result.headers.get('Cache-Control'), 'no-store');
-    assert.deepEqual(Buffer.from(await result.arrayBuffer()), restoreBytes);
+    const downloaded = Buffer.from(await result.arrayBuffer());
+    assert.deepEqual(downloaded, bytes);
+    return downloaded;
   }
 }
 await subscriberDownload();
@@ -556,3 +558,18 @@ await subscriberDownload({metadata: null, expectedStatus: 404, expectedPaths: 2}
 await subscriberDownload({metadata: {...restoreMetadata, bytes: 2097153}, expectedStatus: 503, expectedPaths: 2});
 await subscriberDownload({bytes: Buffer.from([0, 2, 8]), expectedStatus: 409});
 console.log('Subscriber download: 7 signed request, access, metadata and file verification scenarios passed.');
+
+file = storedArchive;
+fileHash = createHash('sha256').update(file).digest('hex');
+const subscriberStored = await uploadCase(subscriberUpload);
+const listedVersion = {...version, bytes: subscriberStored.length};
+const history = await historyCall(listRequest, listRpc, [listedVersion], 200);
+assert.deepEqual(history.versions, [listedVersion]);
+const subscriberReceived = await subscriberDownload({
+  change: {snapshotId: history.versions[0].snapshotId},
+  metadata: {bytes: history.versions[0].bytes, sha256: fileHash},
+  bytes: subscriberStored,
+});
+assert.deepEqual(subscriberReceived, file);
+if (destination) writeFileSync(destination, subscriberReceived, {flag: 'wx', mode: 0o600});
+console.log('Subscriber upload, confirmed version listing and download preserved the full archive using simulated services.');

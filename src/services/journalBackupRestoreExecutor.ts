@@ -597,9 +597,9 @@ export function captureJournalForAdditions(storage: JournalBackupRestoreStorage,
 }
 
 export function addReviewedJournalEntries(storage: JournalBackupRestoreStorage, coordinator: JournalBackupRestoreMutationCoordinator,
-  plan: JournalBackupRestorePlan, reviewed: ReadonlyMap<string, string>, transactionId: string) {
+  plan: JournalBackupRestorePlan, reviewed: ReadonlyMap<string, string>, transactionId: string, checkOwner?: () => Promise<unknown>) {
   return coordinator.runExclusive(() => withPartCleanup(storage, () =>
-    executeJournalBackupRestoreExclusive(storage, plan, transactionId, reviewed, 'add')));
+    executeJournalBackupRestoreExclusive(storage, plan, transactionId, reviewed, 'add', checkOwner)));
 }
 
 /** Capture the reviewed values while holding the journal queue. Confirm reacquires
@@ -651,6 +651,7 @@ const executeJournalBackupRestoreExclusive = async (
   transactionId: string,
   reviewed?: ReadonlyMap<string, string | null>,
   mode: 'replace' | 'add' = 'replace',
+  checkOwner?: () => Promise<unknown>,
 ): Promise<JournalBackupRestoreExecutionResult> => {
   assertSafeTransactionId(transactionId);
   const {ownedKeys, snapshotKeys, before} = await inspectRestoreDestination(storage, plan);
@@ -677,6 +678,7 @@ const executeJournalBackupRestoreExclusive = async (
     transactionId,
     entries: snapshotKeys.map(key => ({ key, value: before.get(key) ?? null })),
   };
+  await checkOwner?.();
   const serializedSnapshot = serializeSnapshot(snapshot);
   let snapshotPersisted = false;
 

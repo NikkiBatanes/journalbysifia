@@ -1,13 +1,15 @@
-import {previewSubscriberBackup} from '../journalSubscriberBackupPreview';
+import {previewSubscriberBackup, restoreSubscriberNoteCopy} from '../journalSubscriberBackupPreview';
 
 const mockToken = jest.fn();
 const mockRequest = jest.fn();
 const mockNative = {
   subscriberHistoryProof: jest.fn(), subscriberDownloadProof: jest.fn(),
-  stageSubscriberDownload: jest.fn(), previewVaultSnapshot: jest.fn(), discardVaultSnapshot: jest.fn(),
+  stageSubscriberDownload: jest.fn(), previewVaultSnapshot: jest.fn(), prepareVaultSnapshotImport: jest.fn(), discardVaultSnapshot: jest.fn(),
 };
 const mockWrapper = jest.fn();
 const mockInspect = jest.fn();
+const mockRestore = jest.fn();
+jest.mock('../journalSavedSessionNoteRestore', () => ({restoreSavedSessionNote: (...args: unknown[]) => mockRestore(...args)}));
 jest.mock('../journalSubscriberConnection', () => ({subscriberConnection: () => ({
   currentToken: mockToken, request: mockRequest, audience: 'journal-test',
 })}));
@@ -60,5 +62,20 @@ it('cleans up after a wrong code or damaged archive', async () => {
 it('discards the preview if the account changes during decryption', async () => {
   mockNative.previewVaultSnapshot.mockImplementation(async () => {mockToken.mockRejectedValue(new Error('Account changed')); return 'document';});
   await expect(previewSubscriberBackup(owner, backup, code)).rejects.toThrow('Account changed');
+  expect(mockNative.discardVaultSnapshot).toHaveBeenCalledWith('temp-file');
+});
+
+it('imports only the selected subscriber version as a copy and rechecks the owner at commit', async () => {
+  mockNative.prepareVaultSnapshotImport.mockResolvedValue('opened');
+  let selected = true;
+  mockRestore.mockImplementation(async (_document, _snapshot, _mode, checkOwner) => {
+    await checkOwner();
+    selected = false;
+    await checkOwner();
+  });
+  await expect(restoreSubscriberNoteCopy(owner, backup, code, () => selected)).rejects.toThrow('selection closed');
+  expect(mockRestore).toHaveBeenCalledWith('opened', snapshotId, 'copy', expect.any(Function));
+  expect(mockNative.prepareVaultSnapshotImport).toHaveBeenCalledWith(owner.replace(/-/g, ''), owner.replace(/-/g, ''),
+    code, 'sealed', snapshotId.replace(/-/g, ''), 'temp-file');
   expect(mockNative.discardVaultSnapshot).toHaveBeenCalledWith('temp-file');
 });
