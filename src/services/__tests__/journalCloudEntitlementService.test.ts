@@ -1,4 +1,4 @@
-import {readSubscriberStorageUsage, restoreJournalCloudServerAccess, toJournalCloudServerEntitlement} from '../journalCloudEntitlementService';
+import {readSubscriberRecoveryDeadline, readSubscriberStorageUsage, restoreJournalCloudServerAccess, toJournalCloudServerEntitlement} from '../journalCloudEntitlementService';
 
 import {supabase} from '../supabaseClient';
 jest.mock('../supabaseClient', () => ({
@@ -77,6 +77,17 @@ describe('restoring server access', () => {
     await expect(readSubscriberStorageUsage('owner')).resolves.toEqual({allocated: 45, limit: 5368709120});
     expect(cloud.rpc).toHaveBeenCalledWith('journal_cloud_subscriber_storage_usage');
     expect(setHeader).toHaveBeenCalledWith('Authorization', 'Bearer test-session');
+  });
+
+  it('uses the caller’s session to read the recovery deadline supplied by the server', async () => {
+    const date = '2027-03-12T12:00:00+00:00';
+    const setHeader = jest.fn().mockResolvedValue({data: date});
+    cloud.rpc.mockReturnValue({setHeader});
+    expect(await readSubscriberRecoveryDeadline('owner')).toEqual(new Date(date));
+    expect(cloud.rpc).toHaveBeenCalledWith('journal_cloud_subscriber_recovery_deadline');
+    expect(setHeader).toHaveBeenCalledWith('Authorization', 'Bearer test-session');
+    setHeader.mockResolvedValueOnce({data: null});
+    expect(await readSubscriberRecoveryDeadline('owner')).toBeNull();
   });
 
   it('discards a quota request for a previous account', async () => {

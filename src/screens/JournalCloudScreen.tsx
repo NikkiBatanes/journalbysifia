@@ -28,7 +28,7 @@ import {
 import SubscriberFirstPhone from '../components/journal/SubscriberFirstPhone';
 import SubscriberBackupHistory from '../components/journal/SubscriberBackupHistory';
 import {useJournalCloudAccess, useSubscriberStorageLabel} from '../hooks/useJournalCloudAccess';
-import {restoreJournalCloudServerAccess} from '../services/journalCloudEntitlementService';
+import {readSubscriberRecoveryDeadline, restoreJournalCloudServerAccess} from '../services/journalCloudEntitlementService';
 import {Colors} from '../theme/colors';
 import {triggerLightHaptic} from '../utils/haptics';
 import {Logger} from '../utils/ProductionLogger';
@@ -49,6 +49,24 @@ const accessHeadings = {
   checking: ['Journal Cloud', 'Checking your subscription…'],
   unavailable: ['Journal Cloud', 'We couldn’t check your subscription. Reconnect and try again.'],
 } as const;
+
+function RecoveryPeriod({owner}: {owner: string}) {
+  const [deadline, setDeadline] = useState<Date | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    readSubscriberRecoveryDeadline(owner).then(
+      date => { if (mounted) setDeadline(date); },
+      () => { if (mounted) setDeadline(null); },
+    );
+    return () => { mounted = false; };
+  }, [owner]);
+  const text = deadline
+    ? 'Restore your cloud backups before ' + deadline.toLocaleString(undefined, {
+      year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    }) + '.'
+    : accessHeadings.recovery_only[1];
+  return <ThemedText style={styles.subtitle}>{text}</ThemedText>;
+}
 
 const JournalCloudScreen: React.FC = () => {
   const {user} = useAuth();
@@ -248,7 +266,11 @@ function JournalCloudPlans({historyOwner, pairedOwner, editQueue, testerId, rest
         <ThemedText weight="bold" style={styles.title}>
           {accessHeadings[backupAccess][0]}
         </ThemedText>
-        <ThemedText style={styles.subtitle}>{accessHeadings[backupAccess][1]}</ThemedText>
+        {backupAccess === 'recovery_only' && historyOwner ? (
+          <RecoveryPeriod key={historyOwner} owner={historyOwner} />
+        ) : (
+          <ThemedText style={styles.subtitle}>{accessHeadings[backupAccess][1]}</ThemedText>
+        )}
         {storageLabel && <ThemedText accessibilityLiveRegion="polite" style={styles.subtitle}>{storageLabel}</ThemedText>}
         {backupAccess === 'unavailable' && (
           <TouchableOpacity accessibilityRole="button" onPress={refresh} style={styles.retryButton}>

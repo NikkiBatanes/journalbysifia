@@ -135,3 +135,15 @@ export async function readSubscriberStorageUsage(owner: string) {
   }
   return {allocated: Number(data.allocated_bytes), limit: Number(data.limit_bytes)};
 }
+
+export async function readSubscriberRecoveryDeadline(owner: string): Promise<Date | null> {
+  const token = await getAccountToken(owner);
+  const {data, error} = await supabase.rpc('journal_cloud_subscriber_recovery_deadline')
+    .setHeader('Authorization', 'Bearer ' + token);
+  if (error) throw error;
+  if (data === null) return null;
+  if (typeof data !== 'string' || !Number.isFinite(Date.parse(data))) {
+    throw new Error('Journal Cloud recovery deadline unavailable');
+  }
+  return new Date(data);
+}

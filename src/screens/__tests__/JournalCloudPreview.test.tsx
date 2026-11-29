@@ -6,9 +6,11 @@ import JournalCloudScreen from '../JournalCloudScreen';
 const mockSettings = {JOURNAL_CLOUD_STORE_TEST: false, JOURNAL_CLOUD_PRODUCTION_RESTORE: false};
 const mockVerify = jest.fn();
 const mockStorageUsage = jest.fn();
+const mockDeadline = jest.fn().mockResolvedValue(null);
 const mockAccess = jest.fn().mockResolvedValue('inactive');
 jest.mock('../../services/journalSubscriberBackupHistory', () => ({listSubscriberBackups: jest.fn().mockResolvedValue([])}));
 jest.mock('../../services/journalCloudEntitlementService', () => ({
+  readSubscriberRecoveryDeadline: (owner: string) => mockDeadline(owner),
   readSubscriberStorageUsage: (owner: string) => mockStorageUsage(owner),
   readJournalCloudBackupAccess: (owner: string) => mockAccess(owner),
   restoreJournalCloudServerAccess: (owner: string) => mockVerify(owner),
@@ -326,12 +328,14 @@ describe('subscriber restore', () => {
 
   it('offers a retry after a failed access check and shows restore-only access on success', async () => {
     mockAccess.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('recovery_only');
+    mockDeadline.mockResolvedValueOnce(new Date('2027-03-12T12:00:00Z'));
     const page = render(<JournalCloudScreen />);
     const retry = await page.findByText('Check again');
     expect(page.queryByText('Choose a plan')).toBeNull();
     expect(page.queryByText('View recent backups')).toBeNull();
     fireEvent.press(retry);
     expect(await page.findByText('Recover your cloud backups')).toBeTruthy();
+    expect(await page.findByText(/Restore your cloud backups before .*2027/)).toBeTruthy();
     expect(page.getByText('View recent backups')).toBeTruthy();
     expect(page.queryByText('Set up your first phone')).toBeNull();
     expect(page.queryByText('Choose a plan')).toBeNull();
@@ -412,10 +416,12 @@ it('offers verified subscribers their backup history during ordinary expiry reco
   mockSettings.JOURNAL_CLOUD_PRODUCTION_RESTORE = true;
   mockAuth.mockReturnValue({user: {id: 'returning-owner', email_confirmed_at: 'confirmed'}});
   mockAccess.mockResolvedValueOnce('recovery_only');
+  mockDeadline.mockRejectedValueOnce(new Error('offline'));
   try {
     const page = render(<JournalCloudScreen />);
     fireEvent.press(await page.findByText('View recent backups'));
     expect(await page.findByText('No cloud backups have been saved yet.')).toBeTruthy();
+    expect(page.getByText(/restore existing backups during the 90-day recovery period/)).toBeTruthy();
     mockAuth.mockReturnValue({user: null});
     page.rerender(<JournalCloudScreen />);
     expect(page.queryByText('Recent cloud backups')).toBeNull();
