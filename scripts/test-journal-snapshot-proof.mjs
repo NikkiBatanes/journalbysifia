@@ -367,20 +367,20 @@ const firstConfirmation = {
   signatureHex: sign('sha256', firstDeviceMessage, {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex'),
   recoverySignatureHex: sign(null, firstDeviceMessage, recoveryKeys.privateKey).toString('hex'),
 };
-async function firstDeviceCase(body, expectedStatus, expectedCalls, dbValue, dbStatus = 200, email = 'journal-first-device-qa-26@example.org', authId = owner, confirmed = true) {
+async function firstDeviceCase(body, expectedStatus, expectedCalls, dbValue, dbStatus = 200, email = 'journal-first-device-qa-26@example.org', authId = owner, confirmed = true, mode = 'first-device') {
   let calls = 0;
   const result = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
     headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(body)}), config, async (url, init) => {
     if (url.pathname === '/auth/v1/user') return Response.json({id: authId, is_anonymous: false, email, email_confirmed_at: confirmed ? '2026-11-28' : null});
     calls++;
     const begin = body.action === 'challenge';
-    assert.equal(url.pathname, '/rest/v1/rpc/journal_cloud_' + (begin ? 'begin' : 'confirm') + '_first_device');
+    assert.equal(url.pathname, '/rest/v1/rpc/journal_cloud_' + (begin ? 'begin' : 'confirm') + (mode === 'subscriber-device' ? '_subscriber_device' : '_first_device'));
     assert.equal(init.headers.Authorization, 'Bearer ' + config.serviceRoleKey);
     assert.deepEqual(JSON.parse(init.body), {p_owner: authId, p_candidate: '\\x' + fingerprint,
       ...(!begin && {p_challenge: challenge, p_vault: snapshot, p_wrapped: '\\x' + recoveryWrapper.wrapped,
         p_digest: '\\x' + hash, p_verifier: '\\x' + verifierHex})});
     return Response.json(dbValue, {status: dbStatus});
-  }, 'first-device');
+  }, mode);
   assert.equal(result.status, expectedStatus);
   assert.equal(calls, expectedCalls);
   if (result.ok) assert.deepEqual(await result.json(), body.action === 'challenge' ? {challengeId: challenge} : {vaultId: snapshot});
@@ -403,6 +403,23 @@ await firstDeviceCase(noteBegin, 200, 1, challenge, 200, noteQA, noteOwner);
 await firstDeviceCase(noteBegin, 403, 0, null, 200, noteQA, owner);
 await firstDeviceCase(noteBegin, 403, 0, null, 200, noteQA, noteOwner, false);
 console.log('First-device registration: 17 cases passed with generated signatures and simulated Auth/database.');
+
+// Subscriber confirmations use their own signing domain and verified-billing RPCs.
+const subscriberDeviceMessage = Buffer.from(JSON.stringify(['journal-cloud/subscriber-device/v1',
+  audience, owner, challenge, snapshot, firstDeviceCommitment]));
+const subscriberConfirmation = {
+  ...firstConfirmation,
+  signatureHex: sign('sha256', subscriberDeviceMessage, {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex'),
+  recoverySignatureHex: sign(null, subscriberDeviceMessage, recoveryKeys.privateKey).toString('hex'),
+};
+const subscriberCase = (body, status, calls, data, dbStatus = 200) =>
+  firstDeviceCase(body, status, calls, data, dbStatus, 'subscriber@example.org', owner, true, 'subscriber-device');
+await subscriberCase(noteBegin, 200, 1, challenge);
+await subscriberCase(subscriberConfirmation, 200, 1, snapshot);
+await subscriberCase(firstConfirmation, 403, 0, null);
+await subscriberCase({...subscriberConfirmation, recoverySignatureHex: firstConfirmation.recoverySignatureHex}, 403, 0, null);
+await subscriberCase(subscriberConfirmation, 403, 1, {code: '42501'}, 403);
+console.log('Subscriber first device: 5 request cases passed with simulated Auth/database.');
 
 const historySignature = sign('sha256', Buffer.from(JSON.stringify([
   'journal-cloud/download-practice/v1', audience, noteOwner, challenge, 'versions',

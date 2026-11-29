@@ -154,14 +154,15 @@ export async function replacementPracticeParams(owner: string, audience: string,
   return {p_owner: owner, p_candidate: '\\x' + candidate, p_challenge: challengeId, p_vault: vaultId, p_verifier: '\\x' + verifierHex};
 }
 
-export async function firstDeviceRegistration(owner: string, audience: string, value: unknown) {
+export async function firstDeviceRegistration(owner: string, audience: string, value: unknown,
+  mode: 'first-device' | 'subscriber-device' = 'first-device') {
   if (!value || typeof value !== 'object' || !uuid.test(owner) || !/^[a-z0-9-]{1,100}$/.test(audience))
     throw new Error('Invalid first device request');
   const proof = value as Record<string, unknown>;
   const {publicKeyHex, challengeId, verifierHex, signatureHex, recoverySignatureHex, wrapper} = proof;
   if (typeof publicKeyHex !== 'string') throw new Error('Missing device key');
   if (proof.action === 'challenge' && Object.keys(proof).length === 2)
-    return {rpc: 'journal_cloud_begin_first_device', params: {p_owner: owner, p_candidate: await candidateFingerprint(publicKeyHex)}};
+    return {rpc: mode === 'subscriber-device' ? 'journal_cloud_begin_subscriber_device' : 'journal_cloud_begin_first_device', params: {p_owner: owner, p_candidate: await candidateFingerprint(publicKeyHex)}};
   if (proof.action !== 'confirm' || Object.keys(proof).length !== 7 ||
       typeof challengeId !== 'string' || !uuid.test(challengeId) || !isPracticeRecoveryWrapper(wrapper) ||
       typeof verifierHex !== 'string' || typeof signatureHex !== 'string' || typeof recoverySignatureHex !== 'string')
@@ -172,12 +173,12 @@ export async function firstDeviceRegistration(owner: string, audience: string, v
   const material = JSON.stringify([publicKeyHex, wrapper.wrapped, wrapper.fingerprint, verifierHex]);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material)));
   const commitment = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  const message = JSON.stringify(['journal-cloud/first-device/v1', audience, owner, challengeId, wrapper.vaultId, commitment]);
+  const message = JSON.stringify(['journal-cloud/' + mode + '/v1', audience, owner, challengeId, wrapper.vaultId, commitment]);
   const candidate = await verifyDeviceMessage({publicKeyHex, signatureHex}, message);
   const recoveryKey = await crypto.subtle.importKey('raw', decodeHex(verifierHex, 32), 'Ed25519', false, ['verify']);
   if (!await crypto.subtle.verify('Ed25519', recoveryKey, decodeHex(recoverySignatureHex, 64), new TextEncoder().encode(message)))
     throw new Error('Recovery confirmation failed');
-  return {rpc: 'journal_cloud_confirm_first_device', params: {
+  return {rpc: mode === 'subscriber-device' ? 'journal_cloud_confirm_subscriber_device' : 'journal_cloud_confirm_first_device', params: {
     p_owner: owner, p_candidate: '\\x' + candidate, p_challenge: challengeId, p_vault: wrapper.vaultId,
     p_wrapped: '\\x' + wrapper.wrapped, p_digest: '\\x' + wrapper.fingerprint, p_verifier: '\\x' + verifierHex,
   }};

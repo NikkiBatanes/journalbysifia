@@ -140,7 +140,7 @@ async function checkedPracticeBytes(value: unknown, expected: number, digest: st
 }
 
 export async function handleJournalCloudPrepare(request: Request, config: ServerConfig, send = fetch,
-  mode: 'prepare' | 'practice-upload' | 'practice-download' | 'practice-enroll' | 'practice-recovery' | 'practice-replacement' | 'first-device' | 'subscriber-history' = 'prepare') {
+  mode: 'prepare' | 'practice-upload' | 'practice-download' | 'practice-enroll' | 'practice-recovery' | 'practice-replacement' | 'first-device' | 'subscriber-device' | 'subscriber-history' = 'prepare') {
   const upload = mode === 'practice-upload';
   const binaryUpload = upload && request.headers.get('Content-Type') === 'application/octet-stream';
   const maxBytes = binaryUpload ? binaryPracticeLimit : upload ? proofLimit + 4 * Math.ceil(practiceLimit / 3) : proofLimit;
@@ -203,13 +203,13 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
     const firstDeviceTester = ['journal-first-device-qa-26@example.org', 'journal-first-android-qa-31@example.org'].includes(user.email) && Boolean(user.email_confirmed_at);
     const savedNoteTester = user.id === 'cec56f15-6a72-428a-bf78-a7ac123b701b'
         && user.email === 'journal-note-pair-qa-55@example.org' && Boolean(user.email_confirmed_at);
-    if (mode === 'first-device') {
+    if (mode === 'first-device' || mode === 'subscriber-device') {
       // Initial hosted rollout is limited to the dedicated confirmed first-phone QA accounts.
-      if (!firstDeviceTester && !savedNoteTester)
+      if (mode === 'first-device' && !firstDeviceTester && !savedNoteTester)
         return reply(403, {error: 'First-device rehearsal unavailable'});
       let registration;
       try {
-        registration = await firstDeviceRegistration(user.id, config.audience, proof);
+        registration = await firstDeviceRegistration(user.id, config.audience, proof, mode);
       } catch {
         return reply(403, {error: 'Device confirmation unavailable'});
       }
@@ -221,7 +221,7 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       const data = await response.json();
       if (!response.ok && data?.code === '42501') return reply(403, {error: 'First-device registration unavailable'});
       if (!response.ok || typeof data !== 'string' || !uuid.test(data)) return reply(503, {error: 'Registration unavailable'});
-      if (registration.rpc === 'journal_cloud_begin_first_device') return reply(200, {challengeId: data});
+      if (registration.rpc === 'journal_cloud_begin_first_device' || registration.rpc === 'journal_cloud_begin_subscriber_device') return reply(200, {challengeId: data});
       if (data !== registration.params.p_vault) return reply(503, {error: 'Vault confirmation unavailable'});
       return reply(200, {vaultId: data});
     }
