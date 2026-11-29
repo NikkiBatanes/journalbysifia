@@ -1,5 +1,5 @@
 import {journalCloudAccountAccess} from '../services/journalCloudAccountAccess';
-import {journalCloudAccountRow, useJournalCloudAccess} from '../hooks/useJournalCloudAccess';
+import {useJournalCloudAccountRow} from '../hooks/useJournalCloudAccess';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Logger } from '../utils/ProductionLogger';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -101,8 +101,7 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   const noteBlockPreferenceSnapshot = useNoteBlockPreferences();
   const { user, signOut, updatePreferences, preferences: savedPreferences, profile: savedProfile, updateProfile } = useAuth();
   const {subscriberId: cloudOwner} = journalCloudAccountAccess(user);
-  const {access: cloudAccess} = useJournalCloudAccess(cloudOwner);
-  const cloudRow = journalCloudAccountRow(cloudAccess);
+  const cloudRow = useJournalCloudAccountRow(cloudOwner);
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const route = useRoute();

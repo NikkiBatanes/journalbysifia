@@ -1,4 +1,4 @@
-import {restoreJournalCloudServerAccess, toJournalCloudServerEntitlement} from '../journalCloudEntitlementService';
+import {readSubscriberStorageUsage, restoreJournalCloudServerAccess, toJournalCloudServerEntitlement} from '../journalCloudEntitlementService';
 
 import {supabase} from '../supabaseClient';
 jest.mock('../supabaseClient', () => ({
@@ -71,6 +71,26 @@ describe('restoring server access', () => {
     cloud.auth.getSession.mockResolvedValue({data: {session: {access_token: 'test-session', user: {id: 'owner'}}}});
     cloud.auth.getUser.mockResolvedValue({data: {user: {id: 'owner'}}});
   });
+  it('reads allocated storage using the signed-in account token', async () => {
+    const setHeader = jest.fn().mockResolvedValue({data: {allocated_bytes: 45, limit_bytes: 5368709120}});
+    cloud.rpc.mockReturnValue({setHeader});
+    await expect(readSubscriberStorageUsage('owner')).resolves.toEqual({allocated: 45, limit: 5368709120});
+    expect(cloud.rpc).toHaveBeenCalledWith('journal_cloud_subscriber_storage_usage');
+    expect(setHeader).toHaveBeenCalledWith('Authorization', 'Bearer test-session');
+  });
+
+  it('discards a quota request for a previous account', async () => {
+    await expect(readSubscriberStorageUsage('previous')).rejects.toThrow('Journal account changed');
+    expect(cloud.rpc).not.toHaveBeenCalled();
+  });
+
+  it.each([null, {allocated_bytes: -1, limit_bytes: 10}, {allocated_bytes: 0, limit_bytes: null}])(
+    'keeps missing or invalid quota figures unavailable', async data => {
+      cloud.rpc.mockReturnValue({setHeader: jest.fn().mockResolvedValue({data})});
+      await expect(readSubscriberStorageUsage('owner')).rejects.toThrow('storage usage unavailable');
+    },
+  );
+
   it.each([
     ['existing_records', 'inactive', 'inactive'],
     ['recovered', 'active', 'active'],

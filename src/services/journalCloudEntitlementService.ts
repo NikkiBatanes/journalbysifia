@@ -106,15 +106,32 @@ export async function restoreJournalCloudServerAccess(owner: string): Promise<'a
   return readJournalCloudBackupAccess(owner);
 }
 
+async function getAccountToken(owner: string): Promise<string> {
+  const {data, error} = await supabase.auth.getSession();
+  if (error || !data.session || data.session.user.id !== owner) throw new Error('Journal account changed');
+  return data.session.access_token;
+}
+
 export async function readJournalCloudBackupAccess(owner: string): Promise<'active' | 'inactive' | 'recovery_only'> {
   // Pin the final check to the same account even if sign-in changes mid-request.
   // The database checks production billing evidence and the recovery deadline.
-  const {data: current, error: authError} = await supabase.auth.getSession();
-  if (authError || current.session?.user.id !== owner) throw new Error('Journal account changed');
+  const token = await getAccountToken(owner);
   const eligibility = await supabase.rpc('journal_cloud_subscriber_backup_access')
-    .setHeader('Authorization', 'Bearer ' + current.session.access_token);
+    .setHeader('Authorization', 'Bearer ' + token);
   if (eligibility.error) throw eligibility.error;
   const status = eligibility.data;
   if (status === 'active' || status === 'inactive' || status === 'recovery_only') return status;
   throw new Error('Journal Cloud verification unavailable');
+}
+
+export async function readSubscriberStorageUsage(owner: string) {
+  const token = await getAccountToken(owner);
+  const {data, error} = await supabase.rpc('journal_cloud_subscriber_storage_usage')
+    .setHeader('Authorization', 'Bearer ' + token);
+  if (error) throw error;
+  if (!data || !Number.isSafeInteger(data.allocated_bytes) || data.allocated_bytes < 0 ||
+      !Number.isSafeInteger(data.limit_bytes) || data.limit_bytes <= 0) {
+    throw new Error('Journal Cloud storage usage unavailable');
+  }
+  return {allocated: Number(data.allocated_bytes), limit: Number(data.limit_bytes)};
 }
