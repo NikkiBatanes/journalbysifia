@@ -1,10 +1,10 @@
-import { subscriberHistoryRequest, firstDeviceRegistration, replacementPracticeParams, verifySnapshotProof, verifyPracticeDownload, verifyPracticeEnrollment, verifyPracticeRecovery, isPracticeRecoveryWrapper } from './journalSnapshotProof.ts';
+import { candidateFingerprint, subscriberHistoryRequest, firstDeviceRegistration, replacementPracticeParams, verifySnapshotProof, verifyPracticeDownload, verifyPracticeEnrollment, verifyPracticeRecovery, isPracticeRecoveryWrapper } from './journalSnapshotProof.ts';
 
 type ServerConfig = { url: string; anonKey: string; serviceRoleKey: string; audience: string };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const proofLimit = 4096;
 const practiceLimit = 16384; // Existing JSON clients
-const binaryPracticeLimit = 2 * 1024 * 1024;
+const binaryFileLimit = 2 * 1024 * 1024;
 
 function reply(status: number, body: Record<string, unknown>) {
   return new Response(JSON.stringify(body), {
@@ -36,30 +36,39 @@ async function boundedBody(request: Request | Response, maxBytes: number) {
 
 // Storage creates immutable objects here. After a duplicate or lost response,
 // a fresh signed retry succeeds only if the bytes already stored match.
-async function storePracticeFile(config: ServerConfig, send: typeof fetch, owner: string,
-  snapshot: string, bytes: Uint8Array, digest: string) {
-  const path = 'journal-cloud-signed-practice/' + owner + '/' + snapshot + '.bin';
+async function storeVerifiedFile(config: ServerConfig, send: typeof fetch,
+  proof: Awaited<ReturnType<typeof verifySnapshotProof>>, bytes: Uint8Array, subscriber: boolean) {
+  const { ownerId: owner, snapshotId: snapshot, manifestSha256: digest } = proof;
+  const bucket = subscriber ? 'journal-cloud-backups' : 'journal-cloud-signed-practice';
+  const path = bucket + '/' + owner + '/' + snapshot + '.bin';
   const headers = { apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey };
   const write = await send(new URL('/storage/v1/object/' + path, config.url), {
     method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream', 'x-upsert': 'false' },
     body: new Uint8Array(bytes).buffer, redirect: 'error',
   });
   await write.body?.cancel();
-  const stored = await readPracticeFile(config, send, path, bytes.length);
+  const stored = await readStoredFile(config, send, path, bytes.length);
   if (stored.length !== bytes.length || stored.some((byte, i) => byte !== bytes[i])) {
-    return reply(409, { error: 'Stored practice file differs' });
+    return reply(409, { error: 'Stored backup file differs' });
   }
-  const confirmation = await send(new URL('/rest/v1/rpc/journal_cloud_confirm_practice_upload', config.url), {
+  const rpc = subscriber ? 'journal_cloud_confirm_subscriber_upload' : 'journal_cloud_confirm_practice_upload';
+  const confirmation = await send(new URL('/rest/v1/rpc/' + rpc, config.url), {
     method: 'POST', redirect: 'error', headers: {...headers, 'Content-Type': 'application/json'},
-    body: JSON.stringify({p_owner: owner, p_snapshot: snapshot, p_verified_bytes: stored.length, p_verified_sha256: '\\x' + digest}),
+    body: JSON.stringify({p_owner: owner, p_snapshot: snapshot, p_verified_bytes: stored.length, p_verified_sha256: '\\x' + digest,
+      ...(subscriber ? {p_fingerprint: '\\x' + proof.fingerprint} : {})}),
   });
-  if (!confirmation.ok || await confirmation.json() !== snapshot) {
+  const result = await confirmation.json();
+  if (subscriber && !confirmation.ok) {
+    if (result?.code === '42501') return reply(403, {error: 'Backup access unavailable'});
+    if (result?.code === '22023') return reply(409, {error: 'Stored backup could not be verified'});
+  }
+  if (!confirmation.ok || result !== snapshot) {
     return reply(503, {error: 'Upload confirmation unavailable. Retry the same backup.'});
   }
   return reply(200, { snapshotId: snapshot, status: 'stored', verifiedBytes: bytes.length });
 }
 
-async function readPracticeFile(config: ServerConfig, send: typeof fetch, path: string, expectedBytes: number) {
+async function readStoredFile(config: ServerConfig, send: typeof fetch, path: string, expectedBytes: number) {
   const headers = { apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey };
   const read = await send(new URL('/storage/v1/object/authenticated/' + path, config.url), {
     headers, redirect: 'error', cache: 'no-store',
@@ -70,7 +79,7 @@ async function readPracticeFile(config: ServerConfig, send: typeof fetch, path: 
 
 async function downloadPracticeFile(config: ServerConfig, send: typeof fetch,
   verified: Awaited<ReturnType<typeof verifyPracticeDownload>>, binary: boolean, firstDeviceTester: boolean, expiredRead: boolean, savedNoteTester: boolean) {
-  const limit = binary ? binaryPracticeLimit : practiceLimit;
+  const limit = binary ? binaryFileLimit : practiceLimit;
   const latest = verified.snapshotId === 'latest';
   const list = verified.snapshotId === 'versions';
   if ((firstDeviceTester || savedNoteTester) && latest) return reply(403, {error: 'Select the first-phone practice backup'});
@@ -99,7 +108,7 @@ async function downloadPracticeFile(config: ServerConfig, send: typeof fetch,
     if (!authorization.ok || !Array.isArray(metadata) || metadata.length > 10 ||
         !metadata.every(v => typeof v?.snapshotId === 'string' && uuid.test(v.snapshotId) &&
           typeof v.createdAt === 'string' && Number.isFinite(Date.parse(v.createdAt)) &&
-          Number.isSafeInteger(v.bytes) && v.bytes >= 1 && v.bytes <= binaryPracticeLimit)) {
+          Number.isSafeInteger(v.bytes) && v.bytes >= 1 && v.bytes <= binaryFileLimit)) {
       return reply(503, {error: 'Backup history unavailable'});
     }
     return reply(200, {versions: metadata.map(({snapshotId, createdAt, bytes}) => ({snapshotId, createdAt, bytes}))});
@@ -111,7 +120,7 @@ async function downloadPracticeFile(config: ServerConfig, send: typeof fetch,
   const snapshotId = latest ? metadata.snapshotId : verified.snapshotId;
   if (typeof snapshotId !== 'string' || !uuid.test(snapshotId)) return reply(503, {error: 'Invalid stored snapshot ID'});
   const path = 'journal-cloud-signed-practice/' + verified.ownerId + '/' + snapshotId + '.bin';
-  const bytes = await readPracticeFile(config, send, path, metadata.bytes);
+  const bytes = await readStoredFile(config, send, path, metadata.bytes);
   if (bytes.length !== metadata.bytes || await sha256Hex(bytes) !== metadata.sha256) {
     return reply(409, { error: 'Stored practice file differs' });
   }
@@ -140,10 +149,11 @@ async function checkedPracticeBytes(value: unknown, expected: number, digest: st
 }
 
 export async function handleJournalCloudPrepare(request: Request, config: ServerConfig, send = fetch,
-  mode: 'prepare' | 'practice-upload' | 'practice-download' | 'practice-enroll' | 'practice-recovery' | 'practice-replacement' | 'first-device' | 'subscriber-device' | 'subscriber-history' = 'prepare') {
-  const upload = mode === 'practice-upload';
+  mode: 'prepare' | 'practice-upload' | 'practice-download' | 'practice-enroll' | 'practice-recovery' | 'practice-replacement' | 'first-device' | 'subscriber-device' | 'subscriber-history' | 'subscriber-upload' = 'prepare') {
+  const subscriberUpload = mode === 'subscriber-upload';
+  const upload = subscriberUpload || mode === 'practice-upload';
   const binaryUpload = upload && request.headers.get('Content-Type') === 'application/octet-stream';
-  const maxBytes = binaryUpload ? binaryPracticeLimit : upload ? proofLimit + 4 * Math.ceil(practiceLimit / 3) : proofLimit;
+  const maxBytes = binaryUpload ? binaryFileLimit : mode === 'practice-upload' ? proofLimit + 4 * Math.ceil(practiceLimit / 3) : proofLimit;
   if (request.method !== 'POST') return reply(405, { error: 'POST required' });
   if (!config.url || !config.anonKey || !config.serviceRoleKey || !/^[a-z0-9-]{1,100}$/.test(config.audience)) {
     return reply(503, { error: 'Backup service unavailable' });
@@ -175,6 +185,25 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       return reply(403, { error: 'Journal account required' });
     }
 
+    if (subscriberUpload && !binaryUpload) {
+      if (proof?.action !== 'begin' || typeof proof.publicKeyHex !== 'string' || Object.keys(proof).length !== 2)
+        return reply(400, {error: 'Expected an upload challenge request or a signed binary backup'});
+      let fingerprint;
+      try {
+        fingerprint = await candidateFingerprint(proof.publicKeyHex);
+      } catch {
+        return reply(400, {error: 'Invalid device key'});
+      }
+      const result = await send(new URL('/rest/v1/rpc/journal_cloud_begin_subscriber_upload', config.url), {
+        method: 'POST', redirect: 'error',
+        headers: {apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey, 'Content-Type': 'application/json'},
+        body: JSON.stringify({p_owner: user.id, p_fingerprint: fingerprint}),
+      });
+      const data = await result.json();
+      if (!result.ok && data?.code === '42501') return reply(403, {error: 'Backup access unavailable'});
+      if (!result.ok || typeof data !== 'string' || !uuid.test(data)) return reply(503, {error: 'Challenge unavailable'});
+      return reply(200, {challengeId: data});
+    }
     if (mode === 'subscriber-history') {
       let operation;
       try {
@@ -228,7 +257,7 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
     const originalTester = user.email === 'test@sifia.app' && Boolean(user.email_confirmed_at);
     const pairedOperation = savedNoteTester && (binaryUpload || mode === 'practice-download'
       || mode === 'practice-enroll' || mode === 'practice-recovery');
-    if (mode !== 'prepare' && !pairedOperation && !originalTester && !(firstDeviceTester && (upload || mode === 'practice-download'))) {
+    if (mode !== 'prepare' && !subscriberUpload && !pairedOperation && !originalTester && !(firstDeviceTester && (upload || mode === 'practice-download'))) {
       return reply(403, { error: 'Rehearsal account required' });
     }
     if (mode === 'practice-replacement') {
@@ -316,7 +345,7 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
     let verified;
     try {
       verified = await verifySnapshotProof(user.id, config.audience, proof,
-        upload ? 'journal-cloud/upload-practice/v1' : 'journal-cloud/prepare-snapshot/v1');
+        subscriberUpload ? 'journal-cloud/subscriber-upload/v1' : upload ? 'journal-cloud/upload-practice/v1' : 'journal-cloud/prepare-snapshot/v1');
     } catch {
       return reply(403, { error: 'Device signature rejected' });
     }
@@ -324,19 +353,20 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
     if (upload) {
       try {
         if (binaryUpload) {
-          if (verified.ciphertextBytes > binaryPracticeLimit) return reply(413, {error: 'Practice file too large'});
+          if (verified.ciphertextBytes > binaryFileLimit) return reply(413, {error: 'Backup file too large'});
           bytes = await boundedBody(request, verified.ciphertextBytes);
           if (bytes.length !== verified.ciphertextBytes || await sha256Hex(bytes) !== verified.manifestSha256) {
-            return reply(400, {error: 'Practice file does not match the signed request'});
+            return reply(400, {error: 'Backup file does not match the signed request'});
           }
         } else {
           bytes = await checkedPracticeBytes(proof.ciphertext, verified.ciphertextBytes, verified.manifestSha256);
         }
       } catch {
-        return reply(400, { error: 'Practice file does not match the signed request' });
+        return reply(400, { error: 'Backup file does not match the signed request' });
       }
     }
-    const result = await send(new URL('/rest/v1/rpc/journal_cloud_prepare_from_verified_device', config.url), {
+    const reserveRpc = subscriberUpload ? 'journal_cloud_reserve_subscriber_backup' : 'journal_cloud_prepare_from_verified_device';
+    const result = await send(new URL('/rest/v1/rpc/' + reserveRpc, config.url), {
       method: 'POST', redirect: 'error',
       headers: { apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -346,7 +376,7 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
     });
     const data = await result.json();
     if (result.ok && data === verified.snapshotId) {
-      if (bytes) return await storePracticeFile(config, send, verified.ownerId, verified.snapshotId, bytes, verified.manifestSha256);
+      if (bytes) return await storeVerifiedFile(config, send, verified, bytes, subscriberUpload);
       return reply(200, { snapshotId: data, status: 'prepared' });
     }
     if (!result.ok) {

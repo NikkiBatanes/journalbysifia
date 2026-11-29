@@ -19,7 +19,7 @@ function decodeHex(value: string, length: number) {
   return Uint8Array.from(value.match(/../g)!, pair => parseInt(pair, 16));
 }
 
-export type SnapshotOperation = 'journal-cloud/prepare-snapshot/v1' | 'journal-cloud/upload-practice/v1';
+export type SnapshotOperation = 'journal-cloud/prepare-snapshot/v1' | 'journal-cloud/upload-practice/v1' | 'journal-cloud/subscriber-upload/v1';
 export async function verifySnapshotProof(ownerId: string, audience: string, proof: SnapshotProof,
   operation: SnapshotOperation = 'journal-cloud/prepare-snapshot/v1') {
   if (!uuid.test(ownerId) || !/^[a-z0-9-]{1,100}$/.test(audience)
@@ -104,7 +104,7 @@ export async function verifyPracticeRecovery(ownerId: string, audience: string,
   return {action: proof.action, challenge: proof.challengeId, device, wrapper: proof.wrapper};
 }
 
-async function candidateFingerprint(publicKeyHex: string) {
+export async function candidateFingerprint(publicKeyHex: string) {
   const raw = decodeHex(publicKeyHex, 65);
   if (raw[0] !== 4) throw new Error('Invalid candidate key');
   await crypto.subtle.importKey('raw', raw, {name: 'ECDSA', namedCurve: 'P-256'}, false, ['verify']);

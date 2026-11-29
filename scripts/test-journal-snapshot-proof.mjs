@@ -120,8 +120,9 @@ const fileOperation = 'journal-cloud/upload-practice/v1';
 const signFile = (op, id) => sign('sha256', Buffer.from(JSON.stringify(
   [op, audience, owner, id, snapshot, file.length, fileHash])),
   { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('hex');
-async function uploadCase({ change = {}, op = fileOperation, email = 'test@sifia.app',
+async function uploadCase({ mode = 'practice-upload', change = {}, op = fileOperation, email = 'test@sifia.app',
   quota = true, writeStatus = 200, stored, readStatus = 200, confirmationStatus = 200, status = 200, count = 5, binary = false, payload = file } = {}) {
+  const subscriber = mode === 'subscriber-upload';
   const id = crypto.randomUUID();
   const body = { ...fileProof, ciphertextBytes: file.length, manifestSha256: fileHash, challengeId: id, signatureHex: signFile(op, id), ...change };
   const headers = { Authorization: 'Bearer test-session' };
@@ -132,19 +133,22 @@ async function uploadCase({ change = {}, op = fileOperation, email = 'test@sifia
   }
   let storedBytes = stored;
   const calls = [];
-  const path = 'journal-cloud-signed-practice/' + owner + '/' + snapshot + '.bin';
+  const path = (subscriber ? 'journal-cloud-backups/' : 'journal-cloud-signed-practice/') + owner + '/' + snapshot + '.bin';
   const response = await handleJournalCloudPrepare(new Request(config.url, {
     method: 'POST', headers, body: binary ? payload : JSON.stringify(body),
   }), config, async (url, init) => {
     calls.push(url.pathname);
+    if (url.pathname !== '/auth/v1/user') assert.equal(init.headers.Authorization, 'Bearer ' + config.serviceRoleKey);
     switch (url.pathname) {
       case '/auth/v1/user':
         return Response.json({ id: owner, email, email_confirmed_at: '2026-01-01' });
-      case '/rest/v1/rpc/journal_cloud_prepare_from_verified_device':
-        assert.equal(JSON.parse(init.body).p_bytes, file.length);
+      case '/rest/v1/rpc/' + (subscriber ? 'journal_cloud_reserve_subscriber_backup' : 'journal_cloud_prepare_from_verified_device'):
+        assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + fingerprint, p_challenge: id,
+          p_snapshot: snapshot, p_bytes: file.length, p_manifest_sha256: '\\x' + fileHash});
         return quota ? Response.json(snapshot) : Response.json({ code: '23514' }, { status: 400 });
-      case '/rest/v1/rpc/journal_cloud_confirm_practice_upload':
-        assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_snapshot: snapshot, p_verified_bytes: file.length, p_verified_sha256: '\\x'+fileHash});
+      case '/rest/v1/rpc/' + (subscriber ? 'journal_cloud_confirm_subscriber_upload' : 'journal_cloud_confirm_practice_upload'):
+        assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_snapshot: snapshot, p_verified_bytes: file.length, p_verified_sha256: '\\x'+fileHash,
+          ...(subscriber ? {p_fingerprint: '\\x' + fingerprint} : {})});
         return Response.json(snapshot, {status: confirmationStatus});
       case '/storage/v1/object/' + path:
         assert.equal(init.method, 'POST');
@@ -158,12 +162,36 @@ async function uploadCase({ change = {}, op = fileOperation, email = 'test@sifia
       default:
         throw new Error('Unexpected route');
     }
-  }, 'practice-upload');
+  }, mode);
   assert.equal(response.status, status);
   assert.equal(calls.length, count);
   if (response.ok) assert.deepEqual(await response.json(), { snapshotId: snapshot, status: 'stored', verifiedBytes: file.length });
   return storedBytes;
 }
+const subscriberUpload = {mode: 'subscriber-upload', op: 'journal-cloud/subscriber-upload/v1', binary: true, email: 'subscriber@example.invalid'};
+await uploadCase(subscriberUpload);
+await uploadCase({...subscriberUpload, writeStatus: 409, stored: file});
+await uploadCase({...subscriberUpload, quota: false, status: 409, count: 2});
+await uploadCase({...subscriberUpload, stored: Buffer.from([1, 2, 3, 9]), status: 409, count: 4});
+await uploadCase({...subscriberUpload, op: fileOperation, status: 403, count: 1});
+await uploadCase({...subscriberUpload, binary: false, status: 400, count: 1});
+await uploadCase({...subscriberUpload, confirmationStatus: 503, status: 503});
+await uploadCase({...subscriberUpload, payload: Buffer.from([1, 2, 3, 8]), status: 400, count: 1});
+const challengeCalls = [];
+const beginResponse = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
+  headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify({action: 'begin', publicKeyHex: proof.publicKeyHex})}),
+  config, async (url, init) => {
+    challengeCalls.push(url.pathname);
+    if (url.pathname === '/auth/v1/user') return Response.json({id: owner});
+    assert.equal(init.headers.Authorization, 'Bearer ' + config.serviceRoleKey);
+    assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + fingerprint});
+    return Response.json(challenge);
+  }, 'subscriber-upload');
+assert.deepEqual(challengeCalls, ['/auth/v1/user','/rest/v1/rpc/journal_cloud_begin_subscriber_upload']);
+assert.equal(beginResponse.status, 200);
+assert.deepEqual(await beginResponse.json(), {challengeId: challenge});
+console.log('Subscriber backup upload: 9 challenge, signature, quota, storage and confirmation scenarios passed.');
+
 const androidFirstPhone = 'journal-first-android-qa-31@example.org';
 await uploadCase();
 await uploadCase({email: androidFirstPhone});
