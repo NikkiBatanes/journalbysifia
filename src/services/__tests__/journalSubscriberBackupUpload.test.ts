@@ -33,8 +33,13 @@ jest.mock('../../native/NativeJournalArchiveCrypto', () => ({__esModule: true, d
 jest.mock('../journalSavedSessionNoteSnapshot', () => ({withSavedSessionNote: (...args: unknown[]) => mockStage(...args)}));
 jest.mock('../journalSubscriberUploadQueue', () => ({openSubscriberUploadQueue: async () => mockQueue}));
 
+let pending: {snapshotId: string; ciphertext: string}[];
 beforeEach(() => {
   jest.resetAllMocks();
+  pending = [];
+  mockQueue.read.mockImplementation(async () => pending[0]);
+  mockQueue.save.mockImplementation(async (_scope, id, data) => {pending.push({snapshotId: id, ciphertext: data});});
+  mockQueue.remove.mockImplementation(async (_scope, id) => {pending = pending.filter(item => item.snapshotId !== id);});
   global.fetch = mockFetch;
   mockSession.mockResolvedValue('session');
   mockRequest.mockResolvedValue({challengeId});
@@ -77,7 +82,7 @@ it.each([0, 1])('checks the encrypted size at the 2 MiB boundary plus %i bytes b
 });
 
 it('retries an unconfirmed response with the exact same stored version', async () => {
-  mockQueue.read.mockResolvedValue({snapshotId, ciphertext});
+  pending.push({snapshotId, ciphertext});
   mockFetch.mockResolvedValueOnce({ok: true, json: async () => ({status: 'stored', snapshotId, verifiedBytes: 2})});
   const listener = jest.fn();
   const subscription = DeviceEventEmitter.addListener('journalSubscriberBackupStored', listener);
@@ -93,14 +98,25 @@ it('retries an unconfirmed response with the exact same stored version', async (
   expect(mockStage).not.toHaveBeenCalled();
   expect(mockFetch.mock.calls[1][1].body).toEqual(mockFetch.mock.calls[0][1].body);
 });
-it('preserves an earlier pending backup when a different note is selected', async () => {
-  mockQueue.read.mockResolvedValue({snapshotId, ciphertext});
-  await expect(uploadSubscriberBackup(owner, selection)).rejects.toThrow('Retry');
-  expect(mockFetch).not.toHaveBeenCalled();
-  expect(mockQueue.save).not.toHaveBeenCalled();
+it('retains both selections offline and resumes at the first unconfirmed note after partial success', async () => {
+  const earlierId = 'ba6659d7-4c71-4789-94f8-238f60aba6fe';
+  pending.push({snapshotId: earlierId, ciphertext: 'BAUG'});
+  mockFetch.mockRejectedValueOnce(new Error('offline'));
+  await expect(uploadSubscriberBackup(owner, selection)).resolves.toBe('queued');
+  expect(pending.map(item => item.snapshotId)).toEqual([earlierId, snapshotId]);
+
+  mockFetch.mockResolvedValueOnce({ok: true, json: async () => ({snapshotId: earlierId, status: 'stored', verifiedBytes: 3})});
+  mockFetch.mockRejectedValueOnce(new Error('offline again'));
+  await expect(uploadSubscriberBackup(owner)).rejects.toThrow('offline again');
+  expect(pending).toEqual([{snapshotId, ciphertext}]);
+
+  await expect(uploadSubscriberBackup(owner)).resolves.toBe('stored');
+  expect(pending).toEqual([]);
+  expect(mockNative.subscriberUploadProof.mock.calls.map(call => call[3])).toEqual([earlierId, earlierId, snapshotId, snapshotId]);
+  expect(mockStage).toHaveBeenCalledTimes(1);
 });
 it('checks the signed-in account again immediately before sending bytes', async () => {
-  mockQueue.read.mockResolvedValue({snapshotId, ciphertext});
+  pending.push({snapshotId, ciphertext});
   mockNative.subscriberUploadProof.mockImplementation(async () => {
     mockSession.mockRejectedValue(new Error('Account changed'));
     return {publicKeyHex: 'key', digest: 'c'.repeat(64), signatureDer: '3006020101020102'};
@@ -132,7 +148,7 @@ describe('automatic retry while Journal is open', () => {
     mockQueue.read.mockImplementation(async () => saved);
     mockQueue.remove.mockImplementation(async () => {saved = null;});
     mockFetch.mockRejectedValueOnce(new Error('connection interrupted'));
-    await expect(uploadSubscriberBackup(owner, selection)).rejects.toThrow();
+    await expect(uploadSubscriberBackup(owner, selection)).resolves.toBe('queued');
     const stop = watchPendingSubscriberUpload(owner);
     connection(null);
     connection(false);
@@ -153,8 +169,25 @@ describe('automatic retry while Journal is open', () => {
     expect(unsubscribe).toHaveBeenCalled();
   });
 
+  it('drains two pending archives on one reconnect without staging either again', async () => {
+    const nextId = 'ba6659d7-4c71-4789-94f8-238f60aba6ff';
+    pending.push({snapshotId, ciphertext}, {snapshotId: nextId, ciphertext: 'BAUG'});
+    mockFetch.mockResolvedValueOnce({ok: true, json: async () => ({snapshotId, status: 'stored', verifiedBytes: 3})});
+    mockFetch.mockResolvedValueOnce({ok: true, json: async () => ({snapshotId: nextId, status: 'stored', verifiedBytes: 3})});
+    const stop = watchPendingSubscriberUpload(owner);
+    try {
+      connection(true);
+      await settle();
+      expect(mockQueue.remove.mock.calls.map(call => call[1])).toEqual([snapshotId, nextId]);
+      expect(pending).toEqual([]);
+      expect(mockStage).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
   it('preserves a reconnect during a failed attempt without retrying in a loop', async () => {
-    mockQueue.read.mockResolvedValue({snapshotId, ciphertext});
+    pending.push({snapshotId, ciphertext});
     let fail!: () => void;
     mockFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => {fail = () => reject(new Error('offline'));}));
     const stop = watchPendingSubscriberUpload(owner);

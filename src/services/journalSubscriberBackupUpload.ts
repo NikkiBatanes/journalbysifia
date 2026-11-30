@@ -13,7 +13,9 @@ const route = 'journal-cloud-subscriber-upload';
 const maxBytes = 2 * 1024 * 1024;
 type Selection = {note: Note; code: string};
 
-export function uploadSubscriberBackup(owner: string, selection?: Selection) {
+type UploadStatus = 'queued' | 'stored' | 'empty' | 'too_large';
+
+export function uploadSubscriberBackup(owner: string, selection?: Selection): Promise<UploadStatus> {
   return subscriberDeviceRequests.runExclusive(async () => {
     const {audience, currentToken, request} = subscriberConnection(owner, route);
     await currentToken();
@@ -24,21 +26,36 @@ export function uploadSubscriberBackup(owner: string, selection?: Selection) {
     const scope = [audience, owner, wrapper.vaultId, publicKeyHex].join('/');
     const queue = await openSubscriberUploadQueue();
     try {
-      let pending = await queue.read(scope);
-      if (selection && pending) throw new Error('Retry the pending backup first.');
-      if (!pending && selection) {
+      if (selection) {
         const {withSavedSessionNote}: typeof import('./journalSavedSessionNoteSnapshot') = require('./journalSavedSessionNoteSnapshot');
-        pending = await withSavedSessionNote(owner, selection.note, selection.code, wrapper, async ({leaf, snapshotId, containerBytes}) => {
+        const queued = await withSavedSessionNote(owner, selection.note, selection.code, wrapper, async ({leaf, snapshotId, containerBytes}) => {
           if (containerBytes > maxBytes) return null;
           const ciphertext = await archive.encodeSubscriberVaultFile(leaf);
           await currentToken();
           await queue.save(scope, snapshotId, ciphertext);
-          return {snapshotId, ciphertext};
+          return true;
         });
-        if (!pending) return 'too_large';
+        if (!queued) return 'too_large';
       }
+      let pending = await queue.read(scope);
       if (!pending) return 'empty';
-      const {snapshotId, ciphertext} = pending;
+      do {
+        try {
+          await send(pending.snapshotId, pending.ciphertext);
+        } catch (error) {
+          if (selection) return 'queued';
+          throw error;
+        }
+        await queue.remove(scope, pending.snapshotId);
+        DeviceEventEmitter.emit('journalSubscriberBackupStored', owner);
+        pending = await queue.read(scope);
+      } while (pending);
+      return 'stored';
+    } finally {
+      queue.close();
+    }
+
+    async function send(snapshotId: string, ciphertext: string) {
       if (!journalUuid.test(snapshotId) || !ciphertext.length || ciphertext.length > 4 * Math.ceil(maxBytes / 3)) {
         throw new Error('Invalid pending backup');
       }
@@ -60,11 +77,6 @@ export function uploadSubscriberBackup(owner: string, selection?: Selection) {
         throw new Error('Backup confirmation does not match');
       }
       await currentToken();
-      await queue.remove(scope, snapshotId);
-      DeviceEventEmitter.emit('journalSubscriberBackupStored', owner);
-      return 'stored';
-    } finally {
-      queue.close();
     }
   });
 }

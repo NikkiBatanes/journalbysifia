@@ -23,3 +23,15 @@ it('requires a selection and saved code, then displays confirmation from the upl
     note: {title: 'Meeting notes', selected_date: '2026-11-30', id: 'local-1'}, code,
   });
 });
+
+it('explains when a selected note is queued and permits another selection', async () => {
+  jest.mocked(uploadSubscriberBackup).mockResolvedValue('queued');
+  const screen = render(<SubscriberNoteUpload owner="owner" />);
+  fireEvent.press(screen.getByText('Choose a Session Note'));
+  fireEvent.press(await screen.findByText('Meeting notes · 2026-11-30'));
+  fireEvent.changeText(screen.getByLabelText('Recovery code for upload'), 'ac'.repeat(32));
+  fireEvent.press(screen.getByText('Back up selected note'));
+  await screen.findByText(/saved on this phone for upload/);
+  expect(screen.queryByText(/Session Note backed up/)).toBeNull();
+  expect(screen.getByText('Choose a Session Note')).toBeTruthy();
+});
