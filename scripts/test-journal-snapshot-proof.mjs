@@ -28,10 +28,14 @@ const snapshot = crypto.randomUUID();
 const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const { x, y } = publicKey.export({ format: 'jwk' });
 const rawKey = Buffer.concat([Buffer.from([4]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]);
+const replacementKeys = generateKeyPairSync('ec', {namedCurve: 'prime256v1'});
+const replacementJwk = replacementKeys.publicKey.export({format: 'jwk'});
+const replacementKeyHex = '04' + Buffer.from(replacementJwk.x, 'base64url').toString('hex') + Buffer.from(replacementJwk.y, 'base64url').toString('hex');
+const replacementFingerprint = createHash('sha256').update(Buffer.from(replacementKeyHex, 'hex')).digest('hex');
 if (process.env.JOURNAL_ENROLLMENT_TEST_BINARY) {
   const publicKeyHex = rawKey.toString('hex');
   const {wrapped, fingerprint, proof: recovery, replacement} = JSON.parse(execFileSync(
-    process.env.JOURNAL_ENROLLMENT_TEST_BINARY, ['subscriber-proof', owner, audience, challenge, snapshot, publicKeyHex],
+    process.env.JOURNAL_ENROLLMENT_TEST_BINARY, ['subscriber-proof', owner, audience, challenge, snapshot, publicKeyHex, replacementKeyHex],
     {encoding: 'utf8'}));
   const message = JSON.stringify(['journal-cloud/subscriber-device/v1', audience, owner, challenge, snapshot, recovery.commitment]);
   const request = {action: 'confirm', publicKeyHex, challengeId: challenge, wrapper: {vaultId: snapshot, wrapped, fingerprint},
@@ -41,11 +45,13 @@ if (process.env.JOURNAL_ENROLLMENT_TEST_BINARY) {
   assert.equal(verified.rpc, 'journal_cloud_confirm_subscriber_device');
   assert.equal(verified.params.p_vault, snapshot);
   assert.equal(replacement.verifierHex, recovery.verifierHex);
-  const replacementMessage = JSON.stringify(['journal-cloud/subscriber-replacement/v1', audience, owner, challenge, snapshot, publicKeyHex]);
-  const params = await replacementDeviceParams(owner, audience, {action:'enroll', publicKeyHex, challengeId:challenge, vaultId:snapshot,
-    ...replacement, signatureHex:sign('sha256', Buffer.from(replacementMessage), {key:privateKey,dsaEncoding:'ieee-p1363'}).toString('hex')
+  const replacementMessage = JSON.stringify(['journal-cloud/subscriber-replacement/v1', audience, owner, challenge, snapshot, replacementKeyHex]);
+  const params = await replacementDeviceParams(owner, audience, {action:'enroll', publicKeyHex:replacementKeyHex, challengeId:challenge, vaultId:snapshot,
+    ...replacement, signatureHex:sign('sha256', Buffer.from(replacementMessage), {key:replacementKeys.privateKey,dsaEncoding:'ieee-p1363'}).toString('hex')
   }, 'subscriber-replacement');
   assert.equal(params.p_vault, snapshot);
+  assert.equal(params.p_candidate, '\\x' + replacementFingerprint);
+  assert.notEqual(params.p_candidate, verified.params.p_candidate);
   console.log('Native replacement recovery proof verified against the original vault verifier.');
 }
 const hash = 'aa'.repeat(32);
@@ -516,7 +522,7 @@ const subscriberSignature = sign('sha256', Buffer.from(JSON.stringify([
 const listRequest = {action: 'list', publicKeyHex: proof.publicKeyHex, signatureHex: subscriberSignature, challengeId: challenge};
 const version = {snapshotId: snapshot, createdAt: '2026-11-29T12:00:00Z', bytes: 123};
 
-async function historyCall(body, rpc, responseData, expectedStatus, dbStatus = 200) {
+async function historyCall(body, rpc, responseData, expectedStatus, dbStatus = 200, deviceFingerprint = fingerprint) {
   let calls = 0;
   const response = await handleJournalCloudPrepare(new Request(config.url, {
     method: 'POST', headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(body),
@@ -524,7 +530,7 @@ async function historyCall(body, rpc, responseData, expectedStatus, dbStatus = 2
     if (url.pathname === '/auth/v1/user') return Response.json({id: owner});
     assert.equal(url.pathname, '/rest/v1/rpc/' + rpc);
     assert.equal(init.headers.Authorization, 'Bearer test-service');
-    assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + fingerprint,
+    assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + deviceFingerprint,
       ...(body.action === 'list' ? {p_challenge: challenge} : {})});
     calls++;
     return Response.json(responseData, {status: dbStatus});
@@ -547,11 +553,11 @@ console.log('Subscriber history: challenge, signed listing, metadata filtering a
 const restoreBytes = Buffer.from([9, 2, 8]);
 const restoreMetadata = {bytes: restoreBytes.length, sha256: createHash('sha256').update(restoreBytes).digest('hex')};
 async function subscriberDownload({change, snapshotId = snapshot, metadata = restoreMetadata, dbStatus = 200, bytes = restoreBytes,
-  expectedStatus = 200, expectedPaths = 3} = {}) {
+  expectedStatus = 200, expectedPaths = 3, deviceKey = privateKey, devicePublicKey = proof.publicKeyHex, deviceFingerprint = fingerprint} = {}) {
   const signatureHex = sign('sha256', Buffer.from(JSON.stringify([
     'journal-cloud/subscriber-download/v1', audience, owner, challenge, snapshotId,
-  ])), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex');
-  const body = {...listRequest, action: 'download', snapshotId, signatureHex, ...change};
+  ])), {key: deviceKey, dsaEncoding: 'ieee-p1363'}).toString('hex');
+  const body = {...listRequest, publicKeyHex: devicePublicKey, action: 'download', snapshotId, signatureHex, ...change};
   const paths = [];
   const result = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
     headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(body)}), config, async (url, init) => {
@@ -559,7 +565,7 @@ async function subscriberDownload({change, snapshotId = snapshot, metadata = res
     if (url.pathname === '/auth/v1/user') return Response.json({id: owner});
     assert.equal(init.headers.Authorization, 'Bearer ' + config.serviceRoleKey);
     if (url.pathname === '/rest/v1/rpc/journal_cloud_authorize_subscriber_download') {
-      assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + fingerprint,
+      assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + deviceFingerprint,
         p_challenge: challenge, p_snapshot: snapshotId});
       return Response.json(metadata, {status: dbStatus});
     }
@@ -602,11 +608,16 @@ const newerArchive = newerSource ? readFileSync(newerSource) : Buffer.alloc(stor
 const newer = await storeRevision(newerId, '2026-11-29T12:01:00Z', newerArchive);
 assert.equal(newer.bytes, older.bytes);
 assert.notEqual(objects.get(olderId).sha256, objects.get(newerId).sha256);
-const history = await historyCall(listRequest, listRpc, [newer, older], 200);
+// The replacement installation must read versions uploaded by the original signing key.
+const newPhoneListRequest = {...listRequest, publicKeyHex: replacementKeyHex,
+  signatureHex: sign('sha256', Buffer.from(JSON.stringify(['journal-cloud/subscriber-history/v1', audience, owner, challenge])),
+    {key: replacementKeys.privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex')};
+const history = await historyCall(newPhoneListRequest, listRpc, [newer, older], 200, 200, replacementFingerprint);
 assert.deepEqual(history.versions, [newer, older]);
 const selected = history.versions[1];
 const object = objects.get(selected.snapshotId);
-const restoreRequest = {snapshotId: selected.snapshotId, metadata: {bytes: selected.bytes, sha256: object.sha256}};
+const restoreRequest = {snapshotId: selected.snapshotId, metadata: {bytes: selected.bytes, sha256: object.sha256},
+  deviceKey: replacementKeys.privateKey, devicePublicKey: replacementKeyHex, deviceFingerprint: replacementFingerprint};
 await subscriberDownload({...restoreRequest, bytes: objects.get(newerId).bytes, expectedStatus: 409});
 const subscriberReceived = await subscriberDownload({...restoreRequest, bytes: object.bytes});
 assert.deepEqual(subscriberReceived, storedArchive);

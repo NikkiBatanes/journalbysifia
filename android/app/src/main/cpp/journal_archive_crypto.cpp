@@ -503,6 +503,17 @@ static std::string readPracticeHex(JNIEnv *env, jstring value, size_t limit) {
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativeSubscriberReplacementProof(
+    JNIEnv *env, jobject, jstring owner, jstring audience, jstring challenge, jstring vault,
+    jstring device, jstring code) {
+  try {
+    auto proof = journal_subscriber_enrollment::replacement(readPracticeHex(env, owner, 36), readPracticeHex(env, audience, 100),
+      readPracticeHex(env, challenge, 36), readPracticeHex(env, vault, 36), readPracticeHex(env, device, 130), readPracticeHex(env, code, 64));
+    return env->NewStringUTF(proof.c_str());
+  } catch (const std::exception &) { return nullptr; }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativeSubscriberRecoveryProof(
     JNIEnv *env, jobject, jstring owner, jstring audience, jstring challenge, jstring vault,
     jstring device, jstring code, jstring wrapped, jstring fingerprint) {

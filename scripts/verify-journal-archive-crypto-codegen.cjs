@@ -53,7 +53,7 @@ try {
         const ios = fs.readFileSync(requiredFiles.ios, 'utf8');
         const iosProvider = fs.readFileSync(requiredFiles.iosProvider, 'utf8');
         const assertions = {
-          subscriberEnrollment: ['createSubscriberVault', 'subscriberRecoveryProof', 'subscriberDeviceProof']
+          subscriberEnrollment: ['createSubscriberVault', 'subscriberRecoveryProof', 'subscriberDeviceProof', 'subscriberReplacementProof']
             .every(method => android.includes('void ' + method + '(') && ios.includes(method + ':(NSString *)ownerId')),
           androidSubscriberHistory: android.includes('void subscriberHistoryProof('),
           iosSubscriberHistory: ios.includes('subscriberHistoryProof:(NSString *)ownerId'),

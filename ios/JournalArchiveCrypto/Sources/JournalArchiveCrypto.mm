@@ -925,6 +925,21 @@ static void DeviceProof(NSString *alias, BOOL create, NSData *bytes, NSString *m
   resolve(@{@"publicKeyHex":hex(raw),@"fingerprint":hex(digest(raw)),@"digest":hex(digest(bytes)),@"signatureDer":hex(signature)});
 }
 
+- (void)subscriberReplacementProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId vaultId:(NSString *)vaultId publicKeyHex:(NSString *)publicKeyHex code:(NSString *)code resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      auto value = journal_subscriber_enrollment::replacement(ownerId.UTF8String, audience.UTF8String, challengeId.UTF8String,
+        vaultId.UTF8String, publicKeyHex.UTF8String, code.UTF8String);
+      NSString *proof = [NSString stringWithUTF8String:value.c_str()];
+      NSString *message = [NSString stringWithFormat:@"[\"journal-cloud/subscriber-replacement/v1\",\"%@\",\"%@\",\"%@\",\"%@\",\"%@\"]",
+        audience, ownerId, challengeId, vaultId, publicKeyHex];
+      DeviceProof([@"app.journal.sifia.cloud.device.v1." stringByAppendingString:ownerId], NO, [NSData data], message, ^(id result) {
+        resolve(@{@"publicKeyHex":result[@"publicKeyHex"], @"signatureDer":result[@"signatureDer"], @"recoveryProof":proof});
+      }, reject);
+    } catch (const std::exception &) { reject(@"VAULT_RECOVERY", @"Could not authorize this replacement phone.", nil); }
+  });
+}
+
 - (void)createSubscriberVault:(NSString *)ownerId vaultId:(NSString *)vaultId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(JournalArchiveCryptoQueue(), ^{
     try {

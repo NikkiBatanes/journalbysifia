@@ -1,4 +1,4 @@
-import {startSubscriberEnrollment, confirmSubscriberEnrollment} from '../journalSubscriberEnrollment';
+import {startSubscriberEnrollment, confirmSubscriberEnrollment, recoverSubscriberEnrollment} from '../journalSubscriberEnrollment';
 
 const owner = '550e8400-e29b-41d4-a716-446655440000';
 const challengeId = 'ba6659d7-4c71-4789-94f8-238f60aba6fd';
@@ -13,6 +13,7 @@ const mockSession = jest.fn();
 const mockCreate = jest.fn();
 const mockKey = jest.fn();
 const mockRecovery = jest.fn();
+const mockReplacement = jest.fn();
 
 jest.mock('uuid', () => ({v4: () => '9607ffec-d60a-4df2-8426-1567f4f2cc79'}));
 jest.mock('../supabaseClient', () => ({supabase: {
@@ -28,6 +29,7 @@ jest.mock('../../native/NativeJournalArchiveCrypto', () => ({__esModule: true, d
   subscriberHistoryProof: (...args: unknown[]) => mockKey(...args),
   subscriberRecoveryProof: (...args: unknown[]) => mockRecovery(...args),
   createSubscriberVault: (...args: unknown[]) => mockCreate(...args),
+  subscriberReplacementProof: (...args: unknown[]) => mockReplacement(...args),
 }}));
 
 beforeEach(() => {
@@ -36,7 +38,34 @@ beforeEach(() => {
   mockSession.mockResolvedValue({data: {session: {access_token: 'fixture', user: {id: owner}}}});
   mockKey.mockResolvedValue({publicKeyHex, signatureDer: '3006020101020102'});
   mockCreate.mockResolvedValue(JSON.stringify({code, wrapped, fingerprint}));
+  mockReplacement.mockResolvedValue({publicKeyHex, signatureDer: '3006020101020102',
+    recoveryProof: JSON.stringify({verifierHex: '77'.repeat(32), recoverySignatureHex: '11'.repeat(64)})});
   mockRecovery.mockResolvedValue(JSON.stringify({verifierHex: '77'.repeat(32), recoverySignatureHex: '11'.repeat(64), commitment: '70'.repeat(32)}));
+});
+
+it('recovers the original vault after a lost response and keeps the recovery code on the device', async () => {
+  mockInvoke.mockResolvedValueOnce({data: {challengeId, vaultId}}).mockRejectedValueOnce(new Error('offline'));
+  await expect(recoverSubscriberEnrollment(owner, code)).rejects.toThrow('offline');
+  expect(mockStore.size).toBe(0);
+  mockInvoke.mockResolvedValueOnce({data: {challengeId, vaultId}}).mockResolvedValueOnce({data: {vaultId, wrapped, fingerprint}});
+  await recoverSubscriberEnrollment(owner, code);
+  expect(mockRecovery).toHaveBeenCalledWith(owner, 'journal-test', challengeId, vaultId, publicKeyHex, code, wrapped, fingerprint);
+  expect(mockInvoke.mock.calls[3][0]).toBe('journal-cloud-subscriber-replacement');
+  expect(mockInvoke.mock.calls[3][1].body.action).toBe('enroll');
+  expect(JSON.stringify(mockInvoke.mock.calls)).not.toContain(code);
+  const stored = [...mockStore.values()][0];
+  expect(stored).not.toContain(code);
+  expect(JSON.parse(stored)).toEqual({challengeId, publicKeyHex, confirmed: true, wrapper: {vaultId, wrapped, fingerprint}});
+  expect(mockCreate).not.toHaveBeenCalled();
+});
+
+it('keeps setup incomplete if the server returns another vault or the envelope fails verification', async () => {
+  mockInvoke.mockResolvedValueOnce({data: {challengeId, vaultId}}).mockResolvedValueOnce({data: {vaultId: owner, wrapped, fingerprint}});
+  await expect(recoverSubscriberEnrollment(owner, code)).rejects.toThrow('Vault key differs');
+  mockInvoke.mockResolvedValueOnce({data: {challengeId, vaultId}}).mockResolvedValueOnce({data: {vaultId, wrapped, fingerprint}});
+  mockRecovery.mockRejectedValueOnce(new Error('invalid envelope'));
+  await expect(recoverSubscriberEnrollment(owner, code)).rejects.toThrow('invalid envelope');
+  expect(mockStore.size).toBe(0);
 });
 
 it('waits for the server to accept the phone before generating its vault', async () => {

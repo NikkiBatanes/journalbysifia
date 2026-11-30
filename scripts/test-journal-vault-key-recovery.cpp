@@ -13,7 +13,7 @@ int main(int argc, char **argv) {
   Envelope envelope{};
   std::array<unsigned char, crypto_hash_sha256_BYTES> fingerprint{};
   const std::string mode(argv[1]);
-  if (mode == "subscriber-proof" && argc == 7) {
+  if (mode == "subscriber-proof" && argc == 8) {
     const std::string owner = argv[2], audience = argv[3], challenge = argv[4], vaultId = argv[5], device = argv[6];
     namespace subscriber = journal_subscriber_enrollment;
     decodeHex(subscriber::uuidBytes(owner), identity.owner);
@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
     fingerprint.front() ^= 1;
     std::cout << "{\"wrapped\":\"" << encodeHex(envelope) << "\",\"fingerprint\":\"" << encodeHex(fingerprint)
               << "\",\"proof\":" << validProof << ",\"replacement\":"
-              << subscriber::replacement(owner, audience, challenge, vaultId, device, encodeHex(recovery.bytes)) << "}\n";
+              << subscriber::replacement(owner, audience, challenge, vaultId, argv[7], encodeHex(recovery.bytes)) << "}\n";
     return 0;
   }
   if (argc != 2) return 2;

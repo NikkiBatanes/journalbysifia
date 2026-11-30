@@ -416,7 +416,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
 
   private external fun nativeCloudPractice(directory: String, recoveryCode: String, encoded: String, creating: Boolean): String?
 
-  private fun deviceProof(alias: String, create: Boolean, bytes: ByteArray, message: String, promise: Promise) {
+  private fun deviceProof(alias: String, create: Boolean, bytes: ByteArray, message: String, promise: Promise, recoveryProof: String? = null) {
     val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     if (!store.containsAlias(alias)) {
       check(create)
@@ -450,6 +450,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
       putString("fingerprint", hex(sha.digest(raw)))
       putString("digest", hex(sha.digest(bytes)))
       putString("signatureDer", hex(signature))
+      if (recoveryProof != null) putString("recoveryProof", recoveryProof)
     })
   }
 
@@ -459,6 +460,20 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
         require(java.util.UUID.fromString(ownerId).toString() == ownerId && java.util.UUID.fromString(vaultId).toString() == vaultId)
         promise.resolve(requireNotNull(nativePracticeAccountVaultRecovery(ownerId.replace("-", ""), vaultId.replace("-", ""), "", "", true)))
       } catch (_: Exception) { promise.reject("VAULT_SETUP", "Could not prepare this vault.") }
+    }
+  }
+
+  private external fun nativeSubscriberReplacementProof(ownerId: String, audience: String, challengeId: String,
+    vaultId: String, publicKeyHex: String, code: String): String?
+
+  override fun subscriberReplacementProof(ownerId: String, audience: String, challengeId: String,
+    vaultId: String, publicKeyHex: String, code: String, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        val proof = requireNotNull(nativeSubscriberReplacementProof(ownerId, audience, challengeId, vaultId, publicKeyHex, code))
+        val message = """["journal-cloud/subscriber-replacement/v1","$audience","$ownerId","$challengeId","$vaultId","$publicKeyHex"]"""
+        deviceProof("app.journal.sifia.cloud.device.v1.$ownerId", false, byteArrayOf(), message, promise, proof)
+      } catch (_: Exception) { promise.reject("VAULT_RECOVERY", "Could not authorize this replacement phone.") }
     }
   }
 

@@ -28,7 +28,11 @@ async function readRecord(key: string): Promise<Record | null> {
 export async function hasConfirmedSubscriberEnrollment(owner: string) {
   const {audience, currentToken} = subscriberConnection(owner, 'journal-cloud-subscriber-device');
   await currentToken();
-  return (await readRecord(storageKey(audience, owner)))?.confirmed === true;
+  const saved = await readRecord(storageKey(audience, owner));
+  if (!saved?.confirmed) return false;
+  const key = await native().subscriberHistoryProof(owner, audience, '');
+  await currentToken();
+  return key.publicKeyHex === saved.publicKeyHex;
 }
 
 export async function enrolledSubscriberWrapper(owner: string, audience: string, publicKeyHex: string) {
@@ -42,6 +46,40 @@ async function challenge(conn: Connection, publicKeyHex: string) {
   const response = await conn.request({action: 'challenge', publicKeyHex});
   if (typeof response?.challengeId !== 'string' || !journalUuid.test(response.challengeId)) throw new Error('Invalid registration challenge');
   return response.challengeId as string;
+}
+
+export async function recoverSubscriberEnrollment(owner: string, input: string) {
+  const code = input.replace(/[\s-]/g, '').toLowerCase();
+  if (!hex64.test(code)) throw new Error('Invalid recovery code');
+  const conn = subscriberConnection(owner, 'journal-cloud-subscriber-replacement');
+  const key = storageKey(conn.audience, owner);
+  if (inFlight.has(key)) throw new Error('Registration is in progress');
+  inFlight.add(key);
+  try {
+    await conn.currentToken();
+    const saved = await readRecord(key);
+    const {publicKeyHex} = await native().subscriberDeviceProof(owner, conn.audience, '', '', '');
+    if (!keyPattern.test(publicKeyHex)) throw new Error('Invalid device key');
+    const result = await conn.request({action: 'challenge', publicKeyHex});
+    const {challengeId, vaultId} = result ?? {};
+    if (typeof challengeId !== 'string' || !journalUuid.test(challengeId) ||
+        typeof vaultId !== 'string' || !journalUuid.test(vaultId)) throw new Error('Invalid recovery challenge');
+    if (saved?.confirmed && saved.wrapper.vaultId !== vaultId) throw new Error('Saved vault differs');
+    const proof = await native().subscriberReplacementProof(owner, conn.audience, challengeId, vaultId, publicKeyHex, code);
+    if (proof.publicKeyHex !== publicKeyHex) throw new Error('Device key changed');
+    const {verifierHex, recoverySignatureHex} = JSON.parse(proof.recoveryProof);
+    const wrapper = await conn.request({action: 'enroll', publicKeyHex, challengeId, vaultId,
+      verifierHex, recoverySignatureHex, signatureHex: rawDeviceSignature(proof.signatureDer)});
+    if (!validRecoveryWrapper(wrapper) || wrapper.vaultId !== vaultId ||
+        (saved?.confirmed && saved.wrapper.fingerprint !== wrapper.fingerprint)) throw new Error('Vault key differs');
+    const {wrapped, fingerprint} = wrapper;
+    // This native check opens the envelope and compares the decrypted key's fingerprint.
+    await native().subscriberRecoveryProof(owner, conn.audience, challengeId, vaultId, publicKeyHex, code, wrapped, fingerprint);
+    await conn.currentToken();
+    await AsyncStorage.setItem(key, JSON.stringify({wrapper: {vaultId, wrapped, fingerprint}, challengeId, publicKeyHex, confirmed: true}));
+  } finally {
+    inFlight.delete(key);
+  }
 }
 
 export async function startSubscriberEnrollment(owner: string): Promise<Setup> {

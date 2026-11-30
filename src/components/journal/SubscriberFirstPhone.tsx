@@ -2,11 +2,12 @@ import React, {useEffect, useRef, useState} from 'react';
 import {AppState, Button, TextInput, View} from 'react-native';
 import SubscriberNoteUpload from './SubscriberNoteUpload';
 import ThemedText from '../common/ThemedText';
-import {hasConfirmedSubscriberEnrollment, confirmSubscriberEnrollment, startSubscriberEnrollment} from '../../services/journalSubscriberEnrollment';
+import {hasConfirmedSubscriberEnrollment, confirmSubscriberEnrollment, recoverSubscriberEnrollment, startSubscriberEnrollment} from '../../services/journalSubscriberEnrollment';
 
 type Setup = Awaited<ReturnType<typeof startSubscriberEnrollment>>;
 
-export default function SubscriberFirstPhone({owner}: {owner: string}) {
+export default function SubscriberFirstPhone({owner, recoveryOnly = false}: {owner: string; recoveryOnly?: boolean}) {
+  const [recovering, setRecovering] = useState(recoveryOnly);
   const [setup, setSetup] = useState<Setup | null>(null);
   const [input, setInput] = useState('');
   const [message, setMessage] = useState('');
@@ -35,7 +36,10 @@ export default function SubscriberFirstPhone({owner}: {owner: string}) {
     setBusy(true);
     setMessage('');
     try {
-      if (setup) {
+      if (recovering) {
+        await recoverSubscriberEnrollment(owner, input);
+        if (current === revision.current) {setRegistered(true); setInput('');}
+      } else if (setup) {
         await confirmSubscriberEnrollment(owner, setup.record, input);
         if (current === revision.current) {setRegistered(true); setSetup(null); setInput('');}
       } else {
@@ -46,9 +50,11 @@ export default function SubscriberFirstPhone({owner}: {owner: string}) {
         }
       }
     } catch {
-      if (current === revision.current) setMessage(setup
-        ? 'Couldn’t register this phone. Check your saved code and connection, then try again.'
-        : 'Couldn’t start first-phone setup. Check your connection. If you already have a vault, use your enrolled phone.');
+      if (current === revision.current) {
+        if (recovering) setMessage('Couldn’t recover this vault. Check your Journal account, recovery code and connection, then try again.');
+        else if (setup) setMessage('Couldn’t register this phone. Check your saved code and connection, then try again.');
+        else setMessage('Couldn’t start first-phone setup. If you already have a vault, choose “Recover an existing vault.”');
+      }
     } finally {
       running.current = false;
       setBusy(false);
@@ -56,19 +62,25 @@ export default function SubscriberFirstPhone({owner}: {owner: string}) {
   }
 
   if (!visible) return null;
-  if (registered) return <View><ThemedText>This phone completed Journal Cloud setup.</ThemedText><SubscriberNoteUpload owner={owner} /></View>;
+  if (registered) return <View>
+    <ThemedText>{recovering ? 'This phone can now open your cloud backups.' : 'This phone completed Journal Cloud setup.'}</ThemedText>
+    {!recoveryOnly && <SubscriberNoteUpload owner={owner} />}
+  </View>;
   return <View>
-    <ThemedText weight="semiBold">Set up your first phone</ThemedText>
-    {setup && <>
-      {Boolean(setup.code) && <>
+    <ThemedText weight="semiBold">{recovering ? 'Recover your Journal Vault' : 'Set up your first phone'}</ThemedText>
+    {recovering && <ThemedText>Enter the recovery code you saved when you first set up Journal Cloud.</ThemedText>}
+    {(setup || recovering) && <>
+      {setup?.code ? <>
         <ThemedText>Save this recovery code somewhere private that you can reach if you lose this phone.</ThemedText>
         <ThemedText selectable>{setup.code.match(/.{4}/g)?.join('-')}</ThemedText>
-      </>}
+      </> : null}
       <TextInput accessibilityLabel="Saved recovery code" placeholder="Enter your saved recovery code"
         autoCapitalize="none" autoCorrect={false} secureTextEntry value={input} onChangeText={setInput} />
     </>}
     {Boolean(message) && <ThemedText accessibilityLiveRegion="polite">{message}</ThemedText>}
-    <Button title={busy ? 'Checking…' : setup ? 'Confirm recovery code' : 'Set up first phone'}
-      disabled={busy || Boolean(setup && input.replace(/[\s-]/g, '').length !== 64)} onPress={act} />
+    <Button title={busy ? 'Checking…' : recovering ? 'Recover vault on this phone' : setup ? 'Confirm recovery code' : 'Set up first phone'}
+      disabled={busy || Boolean((setup || recovering) && !/^[0-9a-f]{64}$/i.test(input.replace(/[\s-]/g, '')))} onPress={act} />
+    {!recoveryOnly && !setup && <Button title={recovering ? 'Back to first-phone setup' : 'Recover an existing vault'}
+      disabled={busy} onPress={() => {setRecovering(!recovering); setInput(''); setMessage('');}} />}
   </View>;
 }

@@ -98,6 +98,8 @@ export interface Spec extends TurboModule {
   verifyTransferredPhotos(shared: string, sharedDigest: string, other: string, otherDigest: string): Promise<boolean>;
   checkRestoredPhotos(shared: string, sharedDigest: string, other: string, otherDigest: string): Promise<boolean>;
   createSubscriberVault(ownerId: string, vaultId: string): Promise<string>;
+  subscriberReplacementProof(ownerId: string, audience: string, challengeId: string, vaultId: string,
+    publicKeyHex: string, code: string): Promise<{publicKeyHex: string; signatureDer: string; recoveryProof: string}>;
   subscriberRecoveryProof(ownerId: string, audience: string, challengeId: string, vaultId: string,
     publicKeyHex: string, code: string, wrapped: string, fingerprint: string): Promise<string>;
   subscriberDeviceProof(ownerId: string, audience: string, challengeId: string, vaultId: string,

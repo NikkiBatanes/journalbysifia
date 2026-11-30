@@ -2063,7 +2063,9 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined $(pkg-config -
 
 Step 70 prepares registration of a replacement phone for an existing vault during active service or the ordinary post-expiry recovery window. The server checks the signed-in owner and requires both the replacement device signature and a signature derived from the saved recovery code. The database compares the verifier with the original vault record before returning its encrypted key envelope. [Manual Step 70](manual-sql/journal-cloud-upload/70-recover-subscriber-device.sql)
 
-The shared native recovery code produced a signature accepted by the server verifier in a local test. Eleven additional handler cases passed with simulated authentication and database responses. Hosted SQL verification, endpoint deployment, mobile integration and an end-to-end restore on a replacement installation are pending.
+The hosted Step 70 check passed. The deployed replacement endpoint required sign-in. Journal now offers recovery on a replacement phone for active subscribers and during the ordinary post-expiry restore window. The phone checks the original vault key using the saved recovery code before it marks setup complete. The code stays on the phone. Automated checks cover an interrupted response, a different vault, an invalid encrypted key and the restore-only screen. The remaining device check is to recover an existing subscriber backup on a fresh installation and reopen its note and photo.
+
+The Android and iOS simulator native components compiled. All 48 focused app checks passed. A local recovery test used separate signing keys for the original and replacement phones. The replacement selected an older backup, and the native archive reader recovered its note and verified all 1,921,848 photo bytes. The hosted end-to-end restore on a fresh installation is still pending.
 
 ## Primary references checked on 2026-11-03
 

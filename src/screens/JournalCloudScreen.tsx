@@ -278,8 +278,9 @@ function JournalCloudPlans({historyOwner, pairedOwner, editQueue, testerId, rest
           </TouchableOpacity>
         )}
 
-        {historyOwner && backupAccess === 'active' && <SubscriberFirstPhone owner={historyOwner} />}
-        {historyOwner && canReadBackups && <SubscriberBackupHistory owner={historyOwner} />}
+        {historyOwner && canReadBackups && <SubscriberFirstPhone key={historyOwner + backupAccess}
+          owner={historyOwner} recoveryOnly={backupAccess === 'recovery_only'} />}
+        {historyOwner && canReadBackups && <SubscriberBackupHistory key={historyOwner} owner={historyOwner} />}
 
         {pairedOwner && <SessionNoteBackupHistory
           list={async () => {
