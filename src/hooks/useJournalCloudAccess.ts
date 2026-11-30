@@ -1,5 +1,5 @@
 import {useCallback, useRef, useState} from 'react';
-import {DeviceEventEmitter} from 'react-native';
+import {AppState, DeviceEventEmitter} from 'react-native';
 import {useFocusEffect} from '@react-navigation/native';
 import {readJournalCloudBackupAccess, readSubscriberStorageUsage} from '../services/journalCloudEntitlementService';
 
@@ -10,20 +10,34 @@ export function useJournalCloudAccess(owner: string | null) {
   const [result, setResult] = useState<{owner: string; access: Access} | null>(null);
   const revision = useRef(0);
 
-  const refresh = useCallback(() => {
+  const check = useCallback((showLoading: boolean) => {
     if (!owner) return;
     const request = ++revision.current;
-    setResult({owner, access: 'checking'});
+    if (showLoading) setResult({owner, access: 'checking'});
     const finish = (access: Access) => {
       if (revision.current === request) setResult({owner, access});
     };
     readJournalCloudBackupAccess(owner).then(finish, () => finish('unavailable'));
   }, [owner]);
 
+  const refresh = useCallback(() => check(true), [check]);
+
   useFocusEffect(useCallback(() => {
+    if (!owner) return;
+    let previousState = AppState.currentState;
     refresh();
-    return () => { revision.current++; };
-  }, [refresh]));
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === previousState) return;
+      previousState = state;
+      // Keep an unfinished phone setup mounted while rechecking the same account.
+      if (state === 'active') check(false);
+      else revision.current++;
+    });
+    return () => {
+      revision.current++;
+      subscription?.remove();
+    };
+  }, [owner, refresh, check]));
 
   const acceptRestore = (access: VerifiedAccess) => {
     if (!owner) return;

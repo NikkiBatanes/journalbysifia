@@ -1,4 +1,4 @@
-import {DeviceEventEmitter} from 'react-native';
+import {AppState, type AppStateStatus, DeviceEventEmitter} from 'react-native';
 import {act, renderHook, waitFor} from '@testing-library/react-native';
 import {useJournalCloudAccountRow, useSubscriberStorageLabel} from '../useJournalCloudAccess';
 
@@ -73,4 +73,32 @@ it('reads the current quota when returning after a backup on another screen', as
   mockFocused = true;
   page.rerender({});
   await waitFor(() => expect(page.result.current).toContain('1 KB of 5 GB'));
+});
+
+it('rechecks a focused account on foreground and preserves its view until the server responds', async () => {
+  const initialState = AppState.currentState;
+  AppState.currentState = 'active';
+  let change!: (state: AppStateStatus) => void;
+  const remove = jest.fn();
+  const listener = jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, callback) => {
+    change = callback as typeof change;
+    return {remove};
+  });
+  try {
+    let finish!: (status: string) => void;
+    mockAccess.mockResolvedValueOnce('active').mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    mockUsage.mockResolvedValue({allocated: 10, limit: 5368709120});
+    const page = renderHook(() => useJournalCloudAccountRow('owner'));
+    await waitFor(() => expect(page.result.current.title).toBe('Journal Cloud Active'));
+    act(() => { change('background'); change('active'); change('active'); });
+    expect(mockAccess).toHaveBeenCalledTimes(2);
+    expect(page.result.current.title).toBe('Journal Cloud Active');
+    await act(async () => finish('recovery_only'));
+    expect(page.result.current.title).toBe('Recover cloud backups');
+    page.unmount();
+    expect(remove).toHaveBeenCalled();
+  } finally {
+    listener.mockRestore();
+    AppState.currentState = initialState;
+  }
 });
