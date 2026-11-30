@@ -457,9 +457,12 @@ it('previews the selected subscriber backup and clears it on sign out', async ()
   }
 });
 
-it('restores a previewed Session Note only after the user chooses a separate copy', async () => {
+it('restores the older of two subscriber backups only after the user chooses a separate copy', async () => {
   const backup = {snapshotId: 'selected-version', bytes: 1500, createdAt: '2026-11-28T12:00:00Z'};
-  jest.requireMock('../../services/journalSubscriberBackupHistory').listSubscriberBackups.mockResolvedValueOnce([backup]);
+  jest.requireMock('../../services/journalSubscriberBackupHistory').listSubscriberBackups.mockResolvedValueOnce([
+    {snapshotId: 'newer-version', bytes: 4096, createdAt: '2026-11-29T12:00:00Z'},
+    backup,
+  ]);
   mockPreviewBackup.mockResolvedValueOnce({records: 1, photos: 1, sessionNote: {title: 'Sunday journal', date: '2026-11-28'}});
   mockRestoreCopy.mockResolvedValueOnce({added: true});
   mockSettings.JOURNAL_CLOUD_PRODUCTION_RESTORE = true;
@@ -468,10 +471,12 @@ it('restores a previewed Session Note only after the user chooses a separate cop
   try {
     const page = render(<JournalCloudScreen />);
     fireEvent.press(await page.findByText('View recent backups'));
-    fireEvent.press(await page.findByText(/2 KB/i));
+    await page.findByText(/4 KB/i);
+    fireEvent.press(page.getByText(/2 KB/i));
     fireEvent.changeText(page.getByLabelText('Backup recovery code'), 'c'.repeat(64));
     fireEvent.press(page.getByText('Preview backup'));
     expect(await page.findByText('Sunday journal')).toBeTruthy();
+    expect(mockPreviewBackup).toHaveBeenCalledWith('returning-owner', backup, 'c'.repeat(64));
     expect(mockRestoreCopy).not.toHaveBeenCalled();
     fireEvent.press(page.getByText('Restore as a separate note'));
     expect(await page.findByText('Recovered copy saved to your journal.')).toBeTruthy();
