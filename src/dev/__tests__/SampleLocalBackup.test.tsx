@@ -431,7 +431,10 @@ it('saves only after code confirmation and verifies the selected document withou
   const sha = 'a'.repeat(64);
   jest.mocked(archive.describeLocalPickerPhoto).mockResolvedValue('123:' + sha);
   jest.mocked(archive.saveLocalSnapshot).mockResolvedValueOnce('').mockResolvedValueOnce('saved');
+  const previousExport = '2025-01-01T15:00:00.000Z';
+  jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce(previousExport);
   render(<SampleLocalBackup />);
+  expect(await screen.findByText('Last local export from this device · ' + new Date(previousExport).toLocaleString())).toBeOnTheScreen();
   expect(screen.getByRole('header', {name: 'Local backup'})).toBeOnTheScreen();
   expect(screen.queryByText('Save sample backup')).toBeNull();
   fireEvent.press(screen.getByText('Save encrypted backup'));
@@ -439,9 +442,16 @@ it('saves only after code confirmation and verifies the selected document withou
   fireEvent.press(screen.getByRole('checkbox'));
   fireEvent.press(screen.getByText('Choose save location'));
   await waitFor(() => expect(archive.saveLocalSnapshot).toHaveBeenCalledTimes(1));
+  expect(AsyncStorage.setItem).not.toHaveBeenCalled();
   const code = jest.mocked(archive.saveLocalSnapshot).mock.calls[0][0];
   fireEvent.press(await screen.findByText('Choose save location'));
   await screen.findByText(/Backup file saved/);
+  expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
+  const [key, savedDate] = jest.mocked(AsyncStorage.setItem).mock.calls[0];
+  expect(key).toBe('journal:device:last-local-export-at');
+  expect(Date.parse(savedDate)).toBeGreaterThan(Date.parse(previousExport));
+  expect(screen.getByText('Last local export from this device · ' + new Date(savedDate).toLocaleString())).toBeOnTheScreen();
+  jest.mocked(AsyncStorage.setItem).mockClear();
   const [savedCode, manifest, files] = jest.mocked(archive.saveLocalSnapshot).mock.calls[1];
   expect(savedCode).toBe(code);
   expect(files).toBe('123\t' + sha + '\t' + uri);

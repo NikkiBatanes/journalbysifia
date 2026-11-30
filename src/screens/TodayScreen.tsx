@@ -8,6 +8,8 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { BookOpen, CalendarDays, Heart, Leaf, List, Moon, Pencil, Sparkles, Sun, Target } from 'lucide-react-native';
 import { differenceInCalendarDays, endOfWeek, format, isAfter, isSameDay, isYesterday, startOfDay, startOfWeek } from 'date-fns';
 
+import {localBackupAvailable} from '../services/localBackupReminder';
+import LocalBackupReminder from '../components/dashboard/LocalBackupReminder';
 import JournalCloudRecoveryReminder from '../components/dashboard/JournalCloudRecoveryReminder';
 import {journalCloudAccountAccess} from '../services/journalCloudAccountAccess';
 import WeeklyQuickLook from '../components/dashboard/WeeklyQuickLook';
@@ -730,6 +732,7 @@ const TodayScreen = () => {
               />
             </View>
 
+            {isToday && localBackupAvailable && <LocalBackupReminder />}
             {subscriberId && <JournalCloudRecoveryReminder key={subscriberId} owner={subscriberId} />}
 
             {/* Resolve the birthday before mounting the sequence so it cannot pop in after the other cards. */}

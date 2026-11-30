@@ -1,3 +1,6 @@
+import LocalBackupReminderPreference from '../components/journal/LocalBackupReminderPreference';
+import {localBackupAvailable} from '../services/localBackupReminder';
+import type {BottomTabParamList} from '../navigation/types';
 import {journalCloudAccountAccess} from '../services/journalCloudAccountAccess';
 import {useJournalCloudAccountRow} from '../hooks/useJournalCloudAccess';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -6,7 +9,6 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import {
   AccessibilityInfo,
-  TurboModuleRegistry,
   View,
   Text,
   ScrollView,
@@ -94,7 +96,7 @@ interface Props {
   navigation: any;
 }
 
-const LocalBackup = (__DEV__ || TurboModuleRegistry.get<import('../native/NativeJournalArchiveCrypto').Spec>('JournalArchiveCrypto')?.isLocalBackupEnabled?.())
+const LocalBackup = localBackupAvailable
   ? require('../dev/SampleLocalBackup').default : null;
 
 const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
@@ -106,6 +108,15 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
   const route = useRoute();
   const isMoreTab = route.name === 'More';
+  const profileScroll = useRef<ScrollView>(null);
+  const [backupTop, setBackupTop] = useState<number | null>(null);
+  const openLocalBackup = isMoreTab && (route.params as BottomTabParamList['More'])?.openLocalBackup;
+  useFocusEffect(useCallback(() => {
+    if (openLocalBackup && backupTop !== null && profileScroll.current) {
+      profileScroll.current.scrollTo({y: Math.max(0, backupTop - insets.top), animated: false});
+      navigation.setParams({openLocalBackup: undefined});
+    }
+  }, [openLocalBackup, backupTop, insets.top, navigation]));
   const isAndroidSheet = Platform.OS === 'android' && !isMoreTab;
   const theme = useTheme();
   const font = useMemo(() => ({ fontFamily: theme.fontFamily }), [theme.fontFamily]);
@@ -1503,7 +1514,7 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   const renderJournalCloudSection = () => (
     <View>
       <Text style={[styles.sectionLabel, styles.sectionLabelRight, font]}>ACCOUNT & DATA</Text>
-      {LocalBackup && <View style={styles.menuContainer}><LocalBackup /></View>}
+      {LocalBackup && <View style={styles.menuContainer}><LocalBackup /><LocalBackupReminderPreference /></View>}
       <View style={styles.menuContainer}>
         <TouchableOpacity
           style={[styles.menuItem, styles.menuItemSpaced]}
@@ -2656,6 +2667,7 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
     <>
       <View style={[styles.bodyContainer, { backgroundColor: theme.colors.lightBackground }]}>
         <ScrollView
+          ref={profileScroll}
           style={styles.scrollView}
           contentInsetAdjustmentBehavior="never"
           contentContainerStyle={[
@@ -2683,7 +2695,9 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
           {renderEntry(3, renderReflectionSection())}
           {renderEntry(4, renderMenuOptions())}
           {/* POST-LAUNCH: {renderFamilyManagementSection()} */}
-          {renderEntry(5, renderJournalCloudSection())}
+          <View onLayout={event => setBackupTop(event.nativeEvent.layout.y)}>
+            {renderEntry(5, renderJournalCloudSection())}
+          </View>
           {renderEntry(6, renderAppBehaviorSection())}
           {renderEntry(7, renderCommunitySection())}
           {renderEntry(8, renderHelpSupportSection())}

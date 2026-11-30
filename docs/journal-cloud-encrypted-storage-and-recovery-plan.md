@@ -495,6 +495,53 @@ latest eligible records and media are present in a verified committed snapshot.
   deletion ledger, object deletion verification, and clear notice that deleting
   backend data does not itself cancel a store subscription.
 
+### Journal website and recovery emails
+
+Journal currently directs password resets to `https://sifia.app/reset-password.html`.
+The planned Journal website is `journal.sifia.app`. When its reset page is ready,
+allow its exact URL in the shared Supabase project and test a Journal-initiated
+reset end to end before switching Journal's links. Keep the existing siFia
+destination working for older builds and links already emailed.
+
+Supabase Auth uses `noreply@sifia.app` through `mail.sifia.app` on port 465.
+The Mac reached this host using verified TLS 1.3 and the server advertised
+SMTP authentication. Hosted worker connectivity and inbox delivery still need
+verification. To preview the synthetic reminder locally, run
+`python3 scripts/check-journal-recovery-email.py` from the Journal repository.
+For an authorized one-message delivery test, use the same command with
+`--send` and enter a QA mailbox and SMTP credentials privately in the terminal.
+The test uses an example deadline and does not access the subscriber queue.
+
+The final-week email can direct the subscriber to the app before the Journal
+website launches. Use the same server-verified cutoff as the in-app reminder
+and include the time zone in the displayed deadline.
+
+The hosted Step 67 preview found zero eligible accounts and passed all example
+checks. It counts confirmed email accounts with a verified production recovery
+deadline in the next 168 hours and a backup that matches the download checks.
+[Audience preview](manual-sql/journal-cloud-upload/67-preview-recovery-email-audience.sql)
+
+Step 68 passed in hosted Supabase. Its private queue recorded one reminder per
+account and deadline in a rolled-back test, skipped a duplicate, and accepted a
+later deadline. [Reminder queue](manual-sql/journal-cloud-upload/68-queue-recovery-email-reminders.sql)
+
+Step 69 passed in hosted Supabase. A server worker can claim one
+eligible reminder, resolving the current recipient and verified deadline.
+Concurrent workers skip a locked reminder. A confirmed pre-delivery failure
+can retry after an hour. An accepted message, unknown delivery outcome or
+interrupted claim stays out of automatic retries. A sender, QA delivery and
+scheduling remain pending. [Sender operations](manual-sql/journal-cloud-upload/69-claim-recovery-email-reminders.sql)
+
+Supabase hosted Edge Functions block outbound connections on ports 25 and 587.
+The intended hosted sender still needs a connectivity check on port 465.
+[Supabase Edge Function limits](https://supabase.com/docs/guides/functions/limits)
+
+**Subject:** Your Journal Cloud backup recovery period is ending
+
+> You can restore your Journal Cloud backups until {date, time and time zone}.
+> To restore a backup, open Journal by siFia and go to More → Account & Data
+> → Journal Cloud. Entries already saved on your device stay available there.
+
 ## Operational disaster recovery
 
 Operational recovery restores service and ciphertext, not user plaintext.

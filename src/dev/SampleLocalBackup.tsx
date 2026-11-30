@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Alert, Image, Platform, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
 import 'react-native-get-random-values';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {createJournalBackup, validateJournalBackup} from '../services/journalBackupContract';
 import {BackupPhotoExportError, compareLocalSnapshotResult, inspectLocalSnapshotResult, mediaRestoreToken, prepareJournalPhotoExport} from './prepareJournalPhotoManifest';
 import {JournalBackupRestoreExecutionError} from '../services/journalBackupRestoreExecutor';
@@ -12,6 +13,7 @@ import type {SampleRevision} from './journalSharedPhotoTransferProbe';
 import ExpandableJournalPhoto from '../components/journal/shared/ExpandableJournalPhoto';
 import {reopenPracticePhotoReflection} from './readPracticePhotoReflection';
 import {JournalBackupEntryReview} from './JournalBackupEntryReview';
+import {lastExportKey} from '../services/localBackupReminder';
 import {useTheme} from '../theme/ThemeContext';
 
 type BackupAction = 'export' | 'inventory' | 'restore' | 'saveLocal' | 'openLocal';
@@ -113,6 +115,7 @@ export default function SampleLocalBackup() {
   const [code, setCode] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const [message, setMessage] = useState('');
+  const [lastExport, setLastExport] = useState<Date | null>(null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const [preview, setPreview] = useState<SamplePreview | null>(null);
@@ -124,7 +127,20 @@ export default function SampleLocalBackup() {
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
+    let reading = true;
+    async function readLastExport() {
+      try {
+        const saved = await AsyncStorage.getItem(lastExportKey);
+        if (reading && saved && Number.isFinite(Date.parse(saved))) {
+          setLastExport(current => current ?? new Date(saved));
+        }
+      } catch {
+        // Export and restore are available even if the device has no readable history.
+      }
+    }
+    void readLastExport();
     return () => {
+      reading = false;
       mounted.current = false;
       releaseLocalStream(selectedDocument.current);
       selectedDocument.current = null;
@@ -229,9 +245,18 @@ export default function SampleLocalBackup() {
           archive.describeLocalPickerPhoto(uri, remaining));
         if (!mounted.current) {return;}
         const saved = await archive.saveLocalSnapshot(normalized, JSON.stringify(manifest), sources);
-        if (saved === 'saved' && mounted.current) {
-          reset();
-          setMessage('Backup file saved. Select Restore from backup to open it with your recovery code.');
+        if (saved === 'saved') {
+          const completed = new Date();
+          try {
+            await AsyncStorage.setItem(lastExportKey, completed.toISOString());
+          } catch {
+            // The system file picker has already saved the archive.
+          }
+          if (mounted.current) {
+            setLastExport(completed);
+            reset();
+            setMessage('Backup file saved. Select Restore from backup to open it with your recovery code.');
+          }
         }
         return;
       }
@@ -545,6 +570,7 @@ export default function SampleLocalBackup() {
         {button('Close preview', () => {reset(); setMessage('');}, busy)}
       </>}
       {!mode && !localPreview && <>
+        {lastExport && <Text style={text}>Last local export from this device · {lastExport.toLocaleString()}</Text>}
         {button('Save encrypted backup', () => start('saveLocal'), busy)}
         {button('Restore from backup', () => start('openLocal'), busy)}
       </>}

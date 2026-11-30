@@ -191,7 +191,7 @@ export type BottomTabParamList = {
     selectedDate?: string;
     openNeedModal?: boolean;
   } | undefined;
-  More: undefined;
+  More: {openLocalBackup?: boolean} | undefined;
 };
 
 // This helps with type checking the navigation props
