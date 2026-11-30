@@ -284,13 +284,15 @@ describe('subscriber restore', () => {
     const owner = 'owner';
     const code = 'ab'.repeat(32);
     const note = {id: 'note-1', title: 'Retreat notes', selected_date: '2026-11-28'};
+    const largeNote = {...note, id: 'note-large', title: 'Photo journal'};
     const backup = {snapshotId: 'archive-1', bytes: 2048, createdAt: '2026-11-28T12:00:00Z'};
     let stored = false;
     mockAccess.mockResolvedValueOnce('active');
     mockStorageUsage.mockImplementation(async () => ({allocated: stored ? backup.bytes : 0, limit: 5368709120}));
     jest.requireMock('../../services/journalSubscriberEnrollment').hasConfirmedSubscriberEnrollment.mockResolvedValueOnce(true);
-    jest.doMock('../../services/journalSavedSessionNoteSnapshot', () => ({listSavedSessionNotes: async () => [note]}));
+    jest.doMock('../../services/journalSavedSessionNoteSnapshot', () => ({listSavedSessionNotes: async () => [largeNote, note]}));
     const upload = jest.requireMock('../../services/journalSubscriberBackupUpload').uploadSubscriberBackup;
+    upload.mockResolvedValueOnce('too_large');
     upload.mockImplementationOnce(async () => {
       stored = true;
       DeviceEventEmitter.emit('journalSubscriberBackupStored', owner);
@@ -306,7 +308,12 @@ describe('subscriber restore', () => {
       const page = render(<JournalCloudScreen />);
       await page.findByText('0 B of 5 GB used, including pending uploads');
       fireEvent.press(await page.findByText('Choose a Session Note'));
-      fireEvent.press(await page.findByText('Retreat notes · 2026-11-28'));
+      fireEvent.press(await page.findByText('Photo journal · 2026-11-28'));
+      fireEvent.changeText(page.getByLabelText('Recovery code for upload'), code);
+      fireEvent.press(page.getByText('Back up selected note'));
+      expect(await page.findByText(/larger than the 2 MiB cloud backup limit.*Save encrypted backup/)).toBeTruthy();
+      expect(page.getByText('0 B of 5 GB used, including pending uploads')).toBeTruthy();
+      fireEvent.press(page.getByText('Retreat notes · 2026-11-28'));
       fireEvent.changeText(page.getByLabelText('Recovery code for upload'), code);
       fireEvent.press(page.getByText('Back up selected note'));
       await page.findByText('2 KB of 5 GB used, including pending uploads');

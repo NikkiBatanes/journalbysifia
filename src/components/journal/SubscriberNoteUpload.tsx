@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Button, TextInput, View} from 'react-native';
 import ThemedText from '../common/ThemedText';
+import {localBackupAvailable} from '../../services/localBackupReminder';
 import type {Note} from '../../services/journalSavedSessionNoteSnapshot';
 import {uploadSubscriberBackup} from '../../services/journalSubscriberBackupUpload';
 
@@ -34,6 +35,12 @@ export default function SubscriberNoteUpload({owner}: {owner: string}) {
         const status = await uploadSubscriberBackup(owner, selection);
         if (mounted.current) {
           setSelected(null);
+          if (status === 'too_large') {
+            setMessage('This encrypted note is larger than the 2 MiB cloud backup limit.' + (localBackupAvailable
+              ? ' To keep a local copy, open More → Account & Data and tap Save encrypted backup.'
+              : ' Choose a smaller note to back up.'));
+            return;
+          }
           setNotes(null);
           setMessage(status === 'empty' ? 'There is no pending backup on this phone.' :
             'Session Note backed up. Open or refresh Recent cloud backups to see it.');
@@ -41,7 +48,7 @@ export default function SubscriberNoteUpload({owner}: {owner: string}) {
       }
     } catch {
       if (mounted.current) setMessage(action === 'list' ? 'Couldn’t read the Session Notes on this phone.' :
-        'Backup unconfirmed. Journal retries a pending backup when you reopen the app or reconnect. You can also tap Retry pending backup. If nothing is pending, check your recovery code and the 2 MiB file limit.');
+        'Backup unconfirmed. Journal retries a pending backup when you reopen the app or reconnect. You can also tap Retry pending backup. If nothing is pending, check your recovery code.');
     } finally {
       running.current = false;
       if (mounted.current) setBusy(false);

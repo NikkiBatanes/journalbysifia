@@ -20,7 +20,7 @@ export function vaultBinding(owner: string, wrapper: RecoveryWrapper, input: str
 }
 
 export async function withSavedSessionNote<T>(owner: string, selection: Note, input: string, wrapper: RecoveryWrapper,
-  consume: (leaf: string, snapshotId: string, photos: number, note: LocalReflectionEntry) => Promise<T>) {
+  consume: (snapshot: {leaf: string; snapshotId: string; photos: number; note: LocalReflectionEntry; containerBytes: number}) => Promise<T>) {
   const note = await getLocalReflection(selection.id, 'sermon', selection.selected_date);
   if (!note || !eligible(note) || note.id !== selection.id || note.selected_date !== selection.selected_date) {
     throw new Error('This Session Note is no longer available.');
@@ -38,7 +38,7 @@ export async function withSavedSessionNote<T>(owner: string, selection: Note, in
     if (document.slice(document.indexOf('\n') + 1) !== original || summary.records !== 1) {
       throw new Error('The reopened note did not match the original.');
     }
-    return await consume(leaf, manifest.snapshotId, summary.photos, note);
+    return await consume({leaf, snapshotId: manifest.snapshotId, photos: summary.photos, note, containerBytes: summary.containerBytes});
   } finally {
     await archive.discardVaultSnapshot(leaf);
   }

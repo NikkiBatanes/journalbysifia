@@ -28,12 +28,14 @@ export function uploadSubscriberBackup(owner: string, selection?: Selection) {
       if (selection && pending) throw new Error('Retry the pending backup first.');
       if (!pending && selection) {
         const {withSavedSessionNote}: typeof import('./journalSavedSessionNoteSnapshot') = require('./journalSavedSessionNoteSnapshot');
-        pending = await withSavedSessionNote(owner, selection.note, selection.code, wrapper, async (leaf, snapshotId) => {
+        pending = await withSavedSessionNote(owner, selection.note, selection.code, wrapper, async ({leaf, snapshotId, containerBytes}) => {
+          if (containerBytes > maxBytes) return null;
           const ciphertext = await archive.encodeSubscriberVaultFile(leaf);
           await currentToken();
           await queue.save(scope, snapshotId, ciphertext);
           return {snapshotId, ciphertext};
         });
+        if (!pending) return 'too_large';
       }
       if (!pending) return 'empty';
       const {snapshotId, ciphertext} = pending;

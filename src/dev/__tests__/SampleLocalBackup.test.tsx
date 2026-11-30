@@ -458,6 +458,7 @@ it('saves only after code confirmation and verifies the selected document withou
   expect(manifest).not.toContain(uri);
   const evidence = {photos: [[123, sha]], manifestByteLength: Buffer.byteLength(manifest), containerByteLength: 50000};
   const reply = (obj: object) => JSON.stringify(obj) + '\n' + manifest;
+  expect(inspectLocalSnapshotResult(reply(evidence)).containerBytes).toBe(50000);
   expect(() => inspectLocalSnapshotResult(reply({...evidence, photos: [[123, 'b'.repeat(64)]]}))).toThrow();
   expect(() => inspectLocalSnapshotResult(reply({...evidence, photos: []}))).toThrow();
   expect(() => inspectLocalSnapshotResult(reply({...evidence, manifestByteLength: 1}))).toThrow();

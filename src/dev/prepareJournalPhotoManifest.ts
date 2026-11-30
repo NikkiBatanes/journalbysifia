@@ -136,7 +136,7 @@ export async function prepareJournalPhotoManifest(backup: JournalBackupEnvelopeV
 }
 
 // The platform returns one line of measured evidence followed by the exact decrypted JSON.
-function verifiedManifest(result: string) {
+function verifiedSnapshot(result: string) {
   const end = result.indexOf('\n');
   if (end <= 0) {throw new Error('Missing stream evidence');}
   const evidence = JSON.parse(result.slice(0, end));
@@ -157,7 +157,7 @@ function verifiedManifest(result: string) {
     authenticatedFinalMarkerVerified: true, assetByteLengths,
   });
   if (!checked.valid || !checked.manifest) {throw new Error('Invalid snapshot');}
-  return checked.manifest;
+  return {manifest: checked.manifest, containerBytes: evidence.containerByteLength as number};
 }
 
 function appendMissingIndexes(plan: ReturnType<typeof planJournalBackupRestore>, before: ReadonlyMap<string, string>,
@@ -220,7 +220,7 @@ function recoveredSessionNoteCopy(original: JournalBackupArchiveManifestV1) {
 
 export async function compareLocalSnapshotResult(document: string, describe: Fingerprint, includeActivityCopies = false,
   scope: 'journal' | 'saved-session-note' | 'saved-session-note-copy' = 'journal') {
-  const original = verifiedManifest(document);
+  const original = verifiedSnapshot(document).manifest;
   const copy = scope === 'saved-session-note-copy';
   const saved = copy ? recoveredSessionNoteCopy(original) : original;
   const photoLeaf = (asset: JournalBackupArchiveAssetV1) => archivedPhotoLeaf(asset,
@@ -343,7 +343,7 @@ export async function compareLocalSnapshotResult(document: string, describe: Fin
 }
 
 export function planStagedLocalSnapshot(result: string, staged: readonly {file: string; byteLength: number; sha256: string}[]) {
-  const {backup, assets} = verifiedManifest(result);
+  const {backup, assets} = verifiedSnapshot(result).manifest;
   if (assets.length !== staged.length) {throw new Error('Staged photo count mismatch');}
   const files = assets.map((asset, index) => {
     const photo = staged[index];
@@ -365,7 +365,7 @@ export function planStagedLocalSnapshot(result: string, staged: readonly {file: 
 }
 
 export function inspectSavedSessionNoteDocument(document: string, snapshotId: string) {
-  return verifySavedSessionNote(verifiedManifest(document), snapshotId);
+  return verifySavedSessionNote(verifiedSnapshot(document).manifest, snapshotId);
 }
 
 function restorableSessionNote(manifest: JournalBackupArchiveManifestV1) {
@@ -386,7 +386,7 @@ function verifySavedSessionNote(manifest: JournalBackupArchiveManifestV1, snapsh
 }
 
 export function inspectLocalSnapshotResult(result: string, expectedSnapshotId?: string) {
-  const manifest = verifiedManifest(result);
+  const {manifest, containerBytes} = verifiedSnapshot(result);
   const {backup, assets, totals, createdAt, snapshotId} = manifest;
   const note = restorableSessionNote(manifest);
   if (expectedSnapshotId !== undefined && snapshotId !== expectedSnapshotId) throw new Error('Unexpected backup version');
@@ -412,7 +412,7 @@ export function inspectLocalSnapshotResult(result: string, expectedSnapshotId?: 
     'Older records': inventory.legacyAuthoredContent.journalRecords.length + inventory.legacyAuthoredContent.reflectionLogs.length,
   };
   return {
-    createdAt, records: totals.records, photos: totals.assets, photoBytes: totals.assetBytes,
+    createdAt, containerBytes, records: totals.records, photos: totals.assets, photoBytes: totals.assetBytes,
     sessionNote: note ? {title: note.title || 'Session Note', date: note.selected_date} : undefined,
     entrySections: Object.entries(entrySections).filter(([, count]) => count > 0),
     fileOnlySections: Object.entries(fileOnlySections).filter(([, count]) => count > 0),

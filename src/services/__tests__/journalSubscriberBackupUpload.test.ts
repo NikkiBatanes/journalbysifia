@@ -41,7 +41,7 @@ beforeEach(() => {
   mockNative.subscriberHistoryProof.mockResolvedValue({publicKeyHex: 'key'});
   mockNative.subscriberUploadProof.mockResolvedValue({publicKeyHex: 'key', digest: 'c'.repeat(64), signatureDer: '3006020101020102'});
   mockNative.encodeSubscriberVaultFile.mockResolvedValue(ciphertext);
-  mockStage.mockImplementation((_owner, _note, _code, _wrapper, consume) => consume('encrypted-file', snapshotId));
+  mockStage.mockImplementation((_owner, _note, _code, _wrapper, consume) => consume({leaf: 'encrypted-file', snapshotId, containerBytes: 3}));
   mockFetch.mockResolvedValue({ok: true, json: async () => ({snapshotId, status: 'stored', verifiedBytes: 3})});
 });
 afterEach(() => {global.fetch = originalFetch;});
@@ -57,6 +57,25 @@ it('sends the selected encrypted bytes and clears the pending version only after
   expect(JSON.parse(options.headers['X-Journal-Proof'])).toMatchObject({challengeId, snapshotId, ciphertextBytes: 3});
   expect(mockQueue.remove).toHaveBeenCalledWith('journal-test/' + owner + '/vault/key', snapshotId);
 });
+it.each([0, 1])('checks the encrypted size at the 2 MiB boundary plus %i bytes before queueing', async extra => {
+  const limit = 2 * 1024 * 1024;
+  const size = limit + extra;
+  mockStage.mockImplementationOnce((_owner, _note, _code, _wrapper, consume) =>
+    consume({leaf: 'encrypted-file', snapshotId, containerBytes: size}));
+  if (extra) {
+    await expect(uploadSubscriberBackup(owner, selection)).resolves.toBe('too_large');
+    expect(mockNative.encodeSubscriberVaultFile).not.toHaveBeenCalled();
+    expect(mockQueue.save).not.toHaveBeenCalled();
+    expect(mockRequest).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  } else {
+    mockNative.encodeSubscriberVaultFile.mockResolvedValueOnce(Buffer.alloc(limit).toString('base64'));
+    mockFetch.mockResolvedValueOnce({ok: true, json: async () => ({snapshotId, status: 'stored', verifiedBytes: size})});
+    await expect(uploadSubscriberBackup(owner, selection)).resolves.toBe('stored');
+    expect(mockFetch.mock.calls[0][1].body.length).toBe(limit);
+  }
+});
+
 it('retries an unconfirmed response with the exact same stored version', async () => {
   mockQueue.read.mockResolvedValue({snapshotId, ciphertext});
   mockFetch.mockResolvedValueOnce({ok: true, json: async () => ({status: 'stored', snapshotId, verifiedBytes: 2})});

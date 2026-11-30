@@ -10,7 +10,7 @@ export {listSavedSessionNotes, type Note} from '../services/journalSavedSessionN
 export async function checkSavedSessionNote(owner: string, selection: Note, input: string) {
   const record = await readFirstDeviceRecord(owner);
   if (!record) throw new Error('Set up the first practice phone before opening its vault.');
-  return withSavedSessionNote(owner, selection, input, record.wrapper, async (_leaf, _id, photos) => photos);
+  return withSavedSessionNote(owner, selection, input, record.wrapper, async ({photos}) => photos);
 }
 
 export async function uploadSavedPracticeSessionNote(owner: string, selection: Note, input: string,
@@ -21,7 +21,7 @@ export async function uploadSavedPracticeSessionNote(owner: string, selection: N
 
 async function uploadWithWrapper(owner: string, selection: Note, input: string, wrapper: RecoveryWrapper,
   expectedRevision?: string, authorization?: string) {
-  return withSavedSessionNote(owner, selection, input, wrapper, async (leaf, snapshotId, photos, note) => {
+  return withSavedSessionNote(owner, selection, input, wrapper, async ({leaf, snapshotId, photos, note}) => {
     if (expectedRevision) {
       const queue: typeof import('./savedNoteEditQueue') = require('./savedNoteEditQueue');
       const current = await queue.savedNoteEditStatus(owner, selection);
