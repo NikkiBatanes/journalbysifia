@@ -14,17 +14,23 @@ int main(int argc, char **argv) {
     journal_snapshot::Hash hash;
     hash.update(data, image.size());
     const auto digest = hash.finish();
-    const auto manifest = journal_fixture::manifest("large-photo", true, image.size(), digest);
+    const std::string operation = argv[1];
+    const bool newer = operation == "prepare-newer";
+    auto manifest = journal_fixture::manifest(newer ? "later-photo" : "large-photo", true, image.size(), digest);
+    if (newer) {
+      const std::string olderId = "11782d26-36db-4cb1-ac77-45c3bcff9f09";
+      manifest.replace(manifest.find(olderId), olderId.size(), "11782d26-36db-4cb1-ac77-45c3bcff9f10");
+    }
     const std::string source = "practice-5cfd383d-e421-485d-b574-1ff3e627787e.png";
     const auto size = static_cast<long long>(image.size());
-    if (std::string(argv[1]) == "prepare") {
+    if (operation == "prepare" || newer) {
       const auto imageFile = std::unique_ptr<FILE, decltype(&fclose)>(fopen(source.c_str(), "wbx"), fclose);
       require(imageFile && fwrite(data, 1, size, imageFile.get()) == image.size() && fflush(imageFile.get()) == 0);
       std::unique_ptr<FILE, decltype(&fclose)> archive(fopen("photo.journalbackup", "wbx"), fclose);
       require(bool(archive));
       journal_snapshot::write(archive.get(), code, manifest, {{source, digest, size}}, ".", "practice-");
       require(fclose(archive.release()) == 0 && unlink(source.c_str()) == 0);
-    } else if (std::string(argv[1]) == "recover") {
+    } else if (operation == "recover") {
       size_t offset = 0, photos = 0;
       const auto document = journal_snapshot::readDocument("received.journalbackup", code,
         [&](const unsigned char *chunk, size_t length) {

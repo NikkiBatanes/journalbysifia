@@ -117,14 +117,14 @@ const fileProof = {
   ...proof, ciphertextBytes: file.length, manifestSha256: fileHash, ciphertext: file.toString('base64'),
 };
 const fileOperation = 'journal-cloud/upload-practice/v1';
-const signFile = (op, id) => sign('sha256', Buffer.from(JSON.stringify(
-  [op, audience, owner, id, snapshot, file.length, fileHash])),
+const signFile = (op, id, snapshotId) => sign('sha256', Buffer.from(JSON.stringify(
+  [op, audience, owner, id, snapshotId, file.length, fileHash])),
   { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('hex');
-async function uploadCase({ mode = 'practice-upload', change = {}, op = fileOperation, email = 'test@sifia.app',
+async function uploadCase({ mode = 'practice-upload', change = {}, snapshotId = snapshot, op = fileOperation, email = 'test@sifia.app',
   quota = true, writeStatus = 200, stored, readStatus = 200, confirmationStatus = 200, status = 200, count = 5, binary = false, payload = file } = {}) {
   const subscriber = mode === 'subscriber-upload';
   const id = crypto.randomUUID();
-  const body = { ...fileProof, ciphertextBytes: file.length, manifestSha256: fileHash, challengeId: id, signatureHex: signFile(op, id), ...change };
+  const body = { ...fileProof, snapshotId, ciphertextBytes: file.length, manifestSha256: fileHash, challengeId: id, signatureHex: signFile(op, id, snapshotId), ...change };
   const headers = { Authorization: 'Bearer test-session' };
   if (binary) {
     delete body.ciphertext;
@@ -133,7 +133,7 @@ async function uploadCase({ mode = 'practice-upload', change = {}, op = fileOper
   }
   let storedBytes = stored;
   const calls = [];
-  const path = (subscriber ? 'journal-cloud-backups/' : 'journal-cloud-signed-practice/') + owner + '/' + snapshot + '.bin';
+  const path = (subscriber ? 'journal-cloud-backups/' : 'journal-cloud-signed-practice/') + owner + '/' + snapshotId + '.bin';
   const response = await handleJournalCloudPrepare(new Request(config.url, {
     method: 'POST', headers, body: binary ? payload : JSON.stringify(body),
   }), config, async (url, init) => {
@@ -144,12 +144,12 @@ async function uploadCase({ mode = 'practice-upload', change = {}, op = fileOper
         return Response.json({ id: owner, email, email_confirmed_at: '2026-01-01' });
       case '/rest/v1/rpc/' + (subscriber ? 'journal_cloud_reserve_subscriber_backup' : 'journal_cloud_prepare_from_verified_device'):
         assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + fingerprint, p_challenge: id,
-          p_snapshot: snapshot, p_bytes: file.length, p_manifest_sha256: '\\x' + fileHash});
-        return quota ? Response.json(snapshot) : Response.json({ code: '23514' }, { status: 400 });
+          p_snapshot: snapshotId, p_bytes: file.length, p_manifest_sha256: '\\x' + fileHash});
+        return quota ? Response.json(snapshotId) : Response.json({ code: '23514' }, { status: 400 });
       case '/rest/v1/rpc/' + (subscriber ? 'journal_cloud_confirm_subscriber_upload' : 'journal_cloud_confirm_practice_upload'):
-        assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_snapshot: snapshot, p_verified_bytes: file.length, p_verified_sha256: '\\x'+fileHash,
+        assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_snapshot: snapshotId, p_verified_bytes: file.length, p_verified_sha256: '\\x'+fileHash,
           ...(subscriber ? {p_fingerprint: '\\x' + fingerprint} : {})});
-        return Response.json(snapshot, {status: confirmationStatus});
+        return Response.json(snapshotId, {status: confirmationStatus});
       case '/storage/v1/object/' + path:
         assert.equal(init.method, 'POST');
         assert.equal(init.headers['x-upsert'], 'false');
@@ -165,7 +165,7 @@ async function uploadCase({ mode = 'practice-upload', change = {}, op = fileOper
   }, mode);
   assert.equal(response.status, status);
   assert.equal(calls.length, count);
-  if (response.ok) assert.deepEqual(await response.json(), { snapshotId: snapshot, status: 'stored', verifiedBytes: file.length });
+  if (response.ok) assert.deepEqual(await response.json(), { snapshotId, status: 'stored', verifiedBytes: file.length });
   return storedBytes;
 }
 const subscriberUpload = {mode: 'subscriber-upload', op: 'journal-cloud/subscriber-upload/v1', binary: true, email: 'subscriber@example.invalid'};
@@ -271,7 +271,7 @@ await downloadCase({selection:'versions', metadata:[{snapshotId:snapshot}], expe
 console.log('Signed practice version listing: 8 HTTP scenarios passed.');
 
 // Optional host-generated encrypted PNG archive and its destination, for native recovery.
-const [source, destination] = process.argv.slice(2);
+const [source, destination, newerSource] = process.argv.slice(2);
 file = source ? readFileSync(source) : Buffer.alloc(1920000, 0xa5);
 assert.ok(file.length > 16384 && file.length <= 2 * 1024 * 1024);
 fileHash = createHash('sha256').update(file).digest('hex');
@@ -518,13 +518,12 @@ console.log('Subscriber history: challenge, signed listing, metadata filtering a
 
 const restoreBytes = Buffer.from([9, 2, 8]);
 const restoreMetadata = {bytes: restoreBytes.length, sha256: createHash('sha256').update(restoreBytes).digest('hex')};
-const downloadSignature = sign('sha256', Buffer.from(JSON.stringify([
-  'journal-cloud/subscriber-download/v1', audience, owner, challenge, snapshot,
-])), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex');
-
-async function subscriberDownload({change, metadata = restoreMetadata, dbStatus = 200, bytes = restoreBytes,
+async function subscriberDownload({change, snapshotId = snapshot, metadata = restoreMetadata, dbStatus = 200, bytes = restoreBytes,
   expectedStatus = 200, expectedPaths = 3} = {}) {
-  const body = {...listRequest, action: 'download', snapshotId: snapshot, signatureHex: downloadSignature, ...change};
+  const signatureHex = sign('sha256', Buffer.from(JSON.stringify([
+    'journal-cloud/subscriber-download/v1', audience, owner, challenge, snapshotId,
+  ])), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('hex');
+  const body = {...listRequest, action: 'download', snapshotId, signatureHex, ...change};
   const paths = [];
   const result = await handleJournalCloudPrepare(new Request(config.url, {method: 'POST',
     headers: {Authorization: 'Bearer test-session'}, body: JSON.stringify(body)}), config, async (url, init) => {
@@ -533,16 +532,16 @@ async function subscriberDownload({change, metadata = restoreMetadata, dbStatus 
     assert.equal(init.headers.Authorization, 'Bearer ' + config.serviceRoleKey);
     if (url.pathname === '/rest/v1/rpc/journal_cloud_authorize_subscriber_download') {
       assert.deepEqual(JSON.parse(init.body), {p_owner: owner, p_fingerprint: '\\x' + fingerprint,
-        p_challenge: challenge, p_snapshot: snapshot});
+        p_challenge: challenge, p_snapshot: snapshotId});
       return Response.json(metadata, {status: dbStatus});
     }
-    assert.equal(url.pathname, '/storage/v1/object/authenticated/journal-cloud-backups/' + owner + '/' + snapshot + '.bin');
+    assert.equal(url.pathname, '/storage/v1/object/authenticated/journal-cloud-backups/' + owner + '/' + snapshotId + '.bin');
     return new Response(bytes);
   }, 'subscriber-history');
   assert.equal(result.status, expectedStatus);
   assert.equal(paths.length, expectedPaths);
   if (result.ok) {
-    assert.equal(result.headers.get('X-Journal-Snapshot-Id'), snapshot);
+    assert.equal(result.headers.get('X-Journal-Snapshot-Id'), snapshotId);
     assert.equal(result.headers.get('X-Journal-SHA256'), metadata.sha256);
     assert.equal(result.headers.get('Cache-Control'), 'no-store');
     const downloaded = Buffer.from(await result.arrayBuffer());
@@ -559,17 +558,29 @@ await subscriberDownload({metadata: {...restoreMetadata, bytes: 2097153}, expect
 await subscriberDownload({bytes: Buffer.from([0, 2, 8]), expectedStatus: 409});
 console.log('Subscriber download: 7 signed request, access, metadata and file verification scenarios passed.');
 
-file = storedArchive;
-fileHash = createHash('sha256').update(file).digest('hex');
-const subscriberStored = await uploadCase(subscriberUpload);
-const listedVersion = {...version, bytes: subscriberStored.length};
-const history = await historyCall(listRequest, listRpc, [listedVersion], 200);
-assert.deepEqual(history.versions, [listedVersion]);
-const subscriberReceived = await subscriberDownload({
-  change: {snapshotId: history.versions[0].snapshotId},
-  metadata: {bytes: history.versions[0].bytes, sha256: fileHash},
-  bytes: subscriberStored,
-});
-assert.deepEqual(subscriberReceived, file);
+// The native fixture uses these IDs inside its encrypted manifests as well.
+const olderId = '11782d26-36db-4cb1-ac77-45c3bcff9f09';
+const newerId = '11782d26-36db-4cb1-ac77-45c3bcff9f10';
+const objects = new Map();
+async function storeRevision(snapshotId, createdAt, archive) {
+  file = archive;
+  fileHash = createHash('sha256').update(file).digest('hex');
+  const bytes = await uploadCase({...subscriberUpload, snapshotId});
+  objects.set(snapshotId, {bytes, sha256: fileHash});
+  return {snapshotId, createdAt, bytes: bytes.length};
+}
+const older = await storeRevision(olderId, '2026-11-29T12:00:00Z', storedArchive);
+const newerArchive = newerSource ? readFileSync(newerSource) : Buffer.alloc(storedArchive.length, 0x7c);
+const newer = await storeRevision(newerId, '2026-11-29T12:01:00Z', newerArchive);
+assert.equal(newer.bytes, older.bytes);
+assert.notEqual(objects.get(olderId).sha256, objects.get(newerId).sha256);
+const history = await historyCall(listRequest, listRpc, [newer, older], 200);
+assert.deepEqual(history.versions, [newer, older]);
+const selected = history.versions[1];
+const object = objects.get(selected.snapshotId);
+const restoreRequest = {snapshotId: selected.snapshotId, metadata: {bytes: selected.bytes, sha256: object.sha256}};
+await subscriberDownload({...restoreRequest, bytes: objects.get(newerId).bytes, expectedStatus: 409});
+const subscriberReceived = await subscriberDownload({...restoreRequest, bytes: object.bytes});
+assert.deepEqual(subscriberReceived, storedArchive);
 if (destination) writeFileSync(destination, subscriberReceived, {flag: 'wx', mode: 0o600});
-console.log('Subscriber upload, confirmed version listing and download preserved the full archive using simulated services.');
+console.log('Subscriber handlers restored the older of two equal-size versions and rejected a substituted newer file with simulated services.');
