@@ -19,7 +19,7 @@ const mockPreviewBackup = jest.fn();
 const mockRestoreCopy = jest.fn();
 jest.mock('../../services/journalSubscriberBackupPreview', () => ({restoreSubscriberNoteCopy: (...args: unknown[]) => mockRestoreCopy(...args), previewSubscriberBackup: (...args: unknown[]) => mockPreviewBackup(...args)}));
 jest.mock('../../services/journalSubscriberBackupUpload', () => ({uploadSubscriberBackup: jest.fn()}));
-jest.mock('../../services/journalSubscriberEnrollment', () => ({hasConfirmedSubscriberEnrollment: jest.fn(async () => false), startSubscriberEnrollment: jest.fn(), confirmSubscriberEnrollment: jest.fn()}));
+jest.mock('../../services/journalSubscriberEnrollment', () => ({hasConfirmedSubscriberEnrollment: jest.fn(async () => false), startSubscriberEnrollment: jest.fn(), confirmSubscriberEnrollment: jest.fn(), recoverSubscriberEnrollment: jest.fn()}));
 const mockPurchase = jest.fn();
 const mockRestore = jest.fn();
 const mockBillingOwner = jest.fn();
@@ -278,6 +278,43 @@ describe('subscriber restore', () => {
     expect(page.getByText('View recent backups')).toBeTruthy();
     expect(page.queryByText('Choose a plan')).toBeNull();
     expect(page.queryByText(/coming soon/i)).toBeNull();
+  });
+
+  it('shows the available backups after replacement-phone recovery and restores the chosen older note', async () => {
+    mockAccess.mockResolvedValueOnce('recovery_only');
+    const list = jest.requireMock('../../services/journalSubscriberBackupHistory').listSubscriberBackups;
+    const recover = jest.requireMock('../../services/journalSubscriberEnrollment').recoverSubscriberEnrollment;
+    const older = {snapshotId: 'older', bytes: 2048, createdAt: '2026-11-26T12:00:00Z'};
+    list.mockResolvedValueOnce([{...older, snapshotId: 'newer', bytes: 3072, createdAt: '2026-11-28T12:00:00Z'}, older]);
+    recover.mockRejectedValueOnce(new Error('Invalid code')).mockResolvedValueOnce(undefined);
+    mockPreviewBackup.mockResolvedValueOnce({records: 1, photos: 1, sessionNote: {title: 'Saved note', date: '2026-11-26'}});
+    mockRestoreCopy.mockResolvedValueOnce({added: true});
+    const previousState = AppState.currentState;
+    AppState.currentState = 'active';
+    try {
+      const page = render(<JournalCloudScreen />);
+      const input = await page.findByLabelText('Saved recovery code');
+      act(() => DeviceEventEmitter.emit('journalSubscriberVaultRecovered', 'another-owner'));
+      fireEvent.changeText(input, 'aa'.repeat(32));
+      fireEvent.press(page.getByText('Recover vault on this phone'));
+      await page.findByText(/Couldn’t recover this vault/);
+      expect(list).not.toHaveBeenCalled();
+
+      const code = 'bb'.repeat(32);
+      fireEvent.changeText(input, code);
+      fireEvent.press(page.getByText('Recover vault on this phone'));
+      fireEvent.press(await page.findByText(/ · 2 KB$/));
+      expect(list).toHaveBeenCalledWith('owner');
+      expect(page.queryByLabelText('Saved recovery code')).toBeNull();
+      fireEvent.changeText(page.getByLabelText('Backup recovery code'), code);
+      fireEvent.press(page.getByText('Preview backup'));
+      await page.findByText('Backup contents · 1 entry · 1 photo');
+      fireEvent.press(page.getByText('Restore as a separate note'));
+      await page.findByText('Recovered copy saved to your journal.');
+      expect(mockRestoreCopy).toHaveBeenCalledWith('owner', older, code, expect.any(Function));
+    } finally {
+      AppState.currentState = previousState;
+    }
   });
 
   it('backs up a note, refreshes its quota, and restores the selected version through the subscriber screen', async () => {

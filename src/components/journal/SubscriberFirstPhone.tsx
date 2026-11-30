@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {AppState, Button, TextInput, View} from 'react-native';
+import {AppState, Button, DeviceEventEmitter, TextInput, View} from 'react-native';
 import SubscriberNoteUpload from './SubscriberNoteUpload';
 import ThemedText from '../common/ThemedText';
 import {hasConfirmedSubscriberEnrollment, confirmSubscriberEnrollment, recoverSubscriberEnrollment, startSubscriberEnrollment} from '../../services/journalSubscriberEnrollment';
@@ -38,7 +38,11 @@ export default function SubscriberFirstPhone({owner, recoveryOnly = false}: {own
     try {
       if (recovering) {
         await recoverSubscriberEnrollment(owner, input);
-        if (current === revision.current) {setRegistered(true); setInput('');}
+        if (current === revision.current) {
+          setInput('');
+          setRegistered(true);
+          DeviceEventEmitter.emit('journalSubscriberVaultRecovered', owner);
+        }
       } else if (setup) {
         await confirmSubscriberEnrollment(owner, setup.record, input);
         if (current === revision.current) {setRegistered(true); setSetup(null); setInput('');}

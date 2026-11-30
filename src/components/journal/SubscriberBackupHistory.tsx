@@ -54,6 +54,11 @@ export default function SubscriberBackupHistory({owner}: {owner: string}) {
     const stored = DeviceEventEmitter.addListener('journalSubscriberBackupStored', (account: string) => {
       if (account === owner) refreshIfOpen();
     });
+    const recovered = DeviceEventEmitter.addListener('journalSubscriberVaultRecovered', (account: string) => {
+      if (account !== owner) return;
+      historyOpened.current = true;
+      refreshIfOpen();
+    });
     const sub = AppState.addEventListener('change', next => {
       if (state === next) return;
       state = next;
@@ -62,6 +67,7 @@ export default function SubscriberBackupHistory({owner}: {owner: string}) {
     });
     return () => {
       stored.remove();
+      recovered.remove();
       sub.remove();
       clearSensitiveState();
     };
