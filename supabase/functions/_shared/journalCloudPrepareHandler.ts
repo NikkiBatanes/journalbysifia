@@ -1,4 +1,4 @@
-import { candidateFingerprint, subscriberHistoryRequest, firstDeviceRegistration, replacementPracticeParams, verifySnapshotProof, verifyPracticeDownload, verifyPracticeEnrollment, verifyPracticeRecovery, isPracticeRecoveryWrapper } from './journalSnapshotProof.ts';
+import { candidateFingerprint, subscriberHistoryRequest, firstDeviceRegistration, replacementDeviceParams, verifySnapshotProof, verifyPracticeDownload, verifyPracticeEnrollment, verifyPracticeRecovery, isPracticeRecoveryWrapper } from './journalSnapshotProof.ts';
 
 type ServerConfig = { url: string; anonKey: string; serviceRoleKey: string; audience: string };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -149,7 +149,7 @@ async function checkedPracticeBytes(value: unknown, expected: number, digest: st
 }
 
 export async function handleJournalCloudPrepare(request: Request, config: ServerConfig, send = fetch,
-  mode: 'prepare' | 'practice-upload' | 'practice-download' | 'practice-enroll' | 'practice-recovery' | 'practice-replacement' | 'first-device' | 'subscriber-device' | 'subscriber-history' | 'subscriber-upload' = 'prepare') {
+  mode: 'prepare' | 'practice-upload' | 'practice-download' | 'practice-enroll' | 'practice-recovery' | 'practice-replacement' | 'subscriber-replacement' | 'first-device' | 'subscriber-device' | 'subscriber-history' | 'subscriber-upload' = 'prepare') {
   const subscriberUpload = mode === 'subscriber-upload';
   const upload = subscriberUpload || mode === 'practice-upload';
   const binaryUpload = upload && request.headers.get('Content-Type') === 'application/octet-stream';
@@ -271,30 +271,34 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       return reply(200, {vaultId: data});
     }
     const originalTester = user.email === 'test@sifia.app' && Boolean(user.email_confirmed_at);
-    const pairedOperation = savedNoteTester && (binaryUpload || mode === 'practice-download'
-      || mode === 'practice-enroll' || mode === 'practice-recovery');
-    if (mode !== 'prepare' && !subscriberUpload && !pairedOperation && !originalTester && !(firstDeviceTester && (upload || mode === 'practice-download'))) {
-      return reply(403, { error: 'Rehearsal account required' });
-    }
-    if (mode === 'practice-replacement') {
+    if (mode === 'subscriber-replacement' || mode === 'practice-replacement') {
+      if (mode === 'practice-replacement' && !originalTester) return reply(403, {error: 'Rehearsal account required'});
       let params;
       try {
-        params = await replacementPracticeParams(user.id, config.audience, proof);
+        params = await replacementDeviceParams(user.id, config.audience, proof, mode);
       } catch {
-        return reply(403, {error: 'Practice recovery proof unavailable'});
+        return reply(403, {error: 'Recovery proof unavailable'});
       }
-      const response = await send(new URL('/rest/v1/rpc/journal_cloud_replace_practice_device', config.url), {
+      const rpc = mode === 'subscriber-replacement' ? 'journal_cloud_replace_subscriber_device' : 'journal_cloud_replace_practice_device';
+      const response = await send(new URL('/rest/v1/rpc/' + rpc, config.url), {
         method: 'POST', redirect: 'error',
         headers: {apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey, 'Content-Type': 'application/json'},
         body: JSON.stringify(params),
       });
       const data = await response.json();
-      if (!response.ok && data?.code === '42501') return reply(403, {error: 'Practice device access unavailable'});
+      if (!response.ok && data?.code === '42501') return reply(403, {error: 'Device access unavailable'});
       if (response.ok && params.p_challenge === null && typeof data?.challengeId === 'string' && uuid.test(data.challengeId)
           && typeof data.vaultId === 'string' && uuid.test(data.vaultId))
         return reply(200, {challengeId: data.challengeId, vaultId: data.vaultId});
-      if (response.ok && params.p_challenge !== null && data?.enrolled === true) return reply(200, {enrolled: true});
-      return reply(503, {error: 'Practice enrollment unavailable'});
+      if (mode === 'subscriber-replacement' && response.ok && params.p_challenge !== null &&
+          isPracticeRecoveryWrapper(data) && data.vaultId === params.p_vault) return reply(200, data);
+      if (mode === 'practice-replacement' && response.ok && params.p_challenge !== null && data?.enrolled === true) return reply(200, {enrolled: true});
+      return reply(503, {error: 'Device enrollment unavailable'});
+    }
+    const pairedOperation = savedNoteTester && (binaryUpload || mode === 'practice-download'
+      || mode === 'practice-enroll' || mode === 'practice-recovery');
+    if (mode !== 'prepare' && !subscriberUpload && !pairedOperation && !originalTester && !(firstDeviceTester && (upload || mode === 'practice-download'))) {
+      return reply(403, { error: 'Rehearsal account required' });
     }
     if (mode === 'practice-recovery') {
       let signed;

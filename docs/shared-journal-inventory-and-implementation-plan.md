@@ -2059,6 +2059,12 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined $(pkg-config -
 
 
 
+### Subscriber recovery on a replacement phone — November 30
+
+Step 70 prepares registration of a replacement phone for an existing vault during active service or the ordinary post-expiry recovery window. The server checks the signed-in owner and requires both the replacement device signature and a signature derived from the saved recovery code. The database compares the verifier with the original vault record before returning its encrypted key envelope. [Manual Step 70](manual-sql/journal-cloud-upload/70-recover-subscriber-device.sql)
+
+The shared native recovery code produced a signature accepted by the server verifier in a local test. Eleven additional handler cases passed with simulated authentication and database responses. Hosted SQL verification, endpoint deployment, mobile integration and an end-to-end restore on a replacement installation are pending.
+
 ## Primary references checked on 2026-11-03
 
 - [Apple App Review Guidelines, payments/subscriptions](https://developer.apple.com/app-store/review/guidelines/): mobile subscription checkout baseline and subscription disclosures. Regional alternative-payment programs require separate review if later used.

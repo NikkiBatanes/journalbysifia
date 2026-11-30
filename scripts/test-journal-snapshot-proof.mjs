@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { firstDeviceRegistration, verifySnapshotProof } from '../supabase/functions/_shared/journalSnapshotProof.ts';
+import { firstDeviceRegistration, replacementDeviceParams, verifySnapshotProof } from '../supabase/functions/_shared/journalSnapshotProof.ts';
 
 import { handleJournalCloudPrepare } from '../supabase/functions/_shared/journalCloudPrepareHandler.ts';
 
@@ -30,7 +30,7 @@ const { x, y } = publicKey.export({ format: 'jwk' });
 const rawKey = Buffer.concat([Buffer.from([4]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]);
 if (process.env.JOURNAL_ENROLLMENT_TEST_BINARY) {
   const publicKeyHex = rawKey.toString('hex');
-  const {wrapped, fingerprint, proof: recovery} = JSON.parse(execFileSync(
+  const {wrapped, fingerprint, proof: recovery, replacement} = JSON.parse(execFileSync(
     process.env.JOURNAL_ENROLLMENT_TEST_BINARY, ['subscriber-proof', owner, audience, challenge, snapshot, publicKeyHex],
     {encoding: 'utf8'}));
   const message = JSON.stringify(['journal-cloud/subscriber-device/v1', audience, owner, challenge, snapshot, recovery.commitment]);
@@ -40,6 +40,13 @@ if (process.env.JOURNAL_ENROLLMENT_TEST_BINARY) {
   const verified = await firstDeviceRegistration(owner, audience, request, 'subscriber-device');
   assert.equal(verified.rpc, 'journal_cloud_confirm_subscriber_device');
   assert.equal(verified.params.p_vault, snapshot);
+  assert.equal(replacement.verifierHex, recovery.verifierHex);
+  const replacementMessage = JSON.stringify(['journal-cloud/subscriber-replacement/v1', audience, owner, challenge, snapshot, publicKeyHex]);
+  const params = await replacementDeviceParams(owner, audience, {action:'enroll', publicKeyHex, challengeId:challenge, vaultId:snapshot,
+    ...replacement, signatureHex:sign('sha256', Buffer.from(replacementMessage), {key:privateKey,dsaEncoding:'ieee-p1363'}).toString('hex')
+  }, 'subscriber-replacement');
+  assert.equal(params.p_vault, snapshot);
+  console.log('Native replacement recovery proof verified against the original vault verifier.');
 }
 const hash = 'aa'.repeat(32);
 const payload = JSON.stringify(['journal-cloud/prepare-snapshot/v1', audience, owner, challenge, snapshot, 123, hash]);
@@ -377,19 +384,20 @@ const replacementMessage = Buffer.from(JSON.stringify(['journal-cloud/lost-devic
 const enrollment = {action:'enroll', publicKeyHex:proof.publicKeyHex, challengeId:challenge, vaultId:snapshot, verifierHex,
   signatureHex:sign('sha256',replacementMessage,{key:privateKey,dsaEncoding:'ieee-p1363'}).toString('hex'),
   recoverySignatureHex:sign(null,replacementMessage,recoveryKeys.privateKey).toString('hex')};
-async function replacementCase(body, expected, dbCalls, dbValue, dbStatus = 200) {
+async function replacementCase(body, expected, dbCalls, dbValue, dbStatus = 200, mode = 'practice-replacement') {
   let writes = 0;
   const response = await handleJournalCloudPrepare(new Request(config.url,{method:'POST',
     headers:{Authorization:'Bearer test-session'},body:JSON.stringify(body)}),config,async (url,init) => {
-    if (url.pathname === '/auth/v1/user') return Response.json({id:owner,email:'test@sifia.app',email_confirmed_at:'2026-01-01'});
-    assert.equal(url.pathname,'/rest/v1/rpc/journal_cloud_replace_practice_device');
+    if (url.pathname === '/auth/v1/user') return Response.json({id:owner,email:mode === 'subscriber-replacement' ? 'subscriber@example.org' : 'test@sifia.app',email_confirmed_at:'2026-01-01'});
+    assert.equal(url.pathname,mode === 'subscriber-replacement' ? '/rest/v1/rpc/journal_cloud_replace_subscriber_device' : '/rest/v1/rpc/journal_cloud_replace_practice_device');
     const finish = body.action === 'enroll';
     assert.deepEqual(JSON.parse(init.body),{p_owner:owner,p_candidate:'\\x'+fingerprint,p_challenge:finish?challenge:null,
       p_vault:finish?snapshot:null,p_verifier:finish?'\\x'+verifierHex:null});
     writes++;
     return Response.json(dbValue,{status:dbStatus});
-  },'practice-replacement');
+  },mode);
   assert.equal(response.status,expected); assert.equal(writes,dbCalls);
+  if (mode === 'subscriber-replacement' && expected === 200) assert.deepEqual(await response.json(),dbValue);
 }
 await replacementCase({action:'challenge',publicKeyHex:proof.publicKeyHex},200,1,{vaultId:snapshot,challengeId:challenge});
 await replacementCase(enrollment,200,1,{enrolled:true});
@@ -399,6 +407,26 @@ for (const changed of [{challengeId:crypto.randomUUID()},{vaultId:crypto.randomU
   await replacementCase({...enrollment,...changed},403,0,null);
 }
 console.log('Lost-phone recovery: 10 signed request cases passed with simulated Auth and database.');
+
+const subscriberMessage = Buffer.from(JSON.stringify(['journal-cloud/subscriber-replacement/v1', audience, owner, challenge, snapshot, proof.publicKeyHex]));
+const subscriberReplacement = {...enrollment,
+  signatureHex: sign('sha256', subscriberMessage, {key:privateKey,dsaEncoding:'ieee-p1363'}).toString('hex'),
+  recoverySignatureHex: sign(null,subscriberMessage,recoveryKeys.privateKey).toString('hex')};
+const originalEnvelope = {vaultId:snapshot,wrapped:'01'+'ab'.repeat(72),fingerprint:'cd'.repeat(32)};
+const subscriberReplacementCase = (request,status,calls,data,dbStatus=200) =>
+  replacementCase(request,status,calls,data,dbStatus,'subscriber-replacement');
+await subscriberReplacementCase({action:'challenge',publicKeyHex:proof.publicKeyHex},200,1,{vaultId:snapshot,challengeId:challenge});
+await subscriberReplacementCase(subscriberReplacement,200,1,originalEnvelope);
+await subscriberReplacementCase(subscriberReplacement,403,1,{code:'42501'},403);
+await subscriberReplacementCase(subscriberReplacement,503,1,{...originalEnvelope,vaultId:crypto.randomUUID()});
+await subscriberReplacementCase(subscriberReplacement,503,1,{enrolled:true});
+await subscriberReplacementCase(enrollment,403,0,null);
+await replacementCase(subscriberReplacement,403,0,null);
+for (const changed of [{signatureHex:enrollment.signatureHex},{recoverySignatureHex:enrollment.recoverySignatureHex},
+  {vaultId:crypto.randomUUID()},{challengeId:crypto.randomUUID()}]) {
+  await subscriberReplacementCase({...subscriberReplacement,...changed},403,0,null);
+}
+console.log('Subscriber replacement: 11 challenge, proof and envelope cases passed with simulated Auth and database.');
 
 const firstDeviceCommitment = createHash('sha256').update(JSON.stringify(
   [proof.publicKeyHex, recoveryWrapper.wrapped, hash, verifierHex])).digest('hex');

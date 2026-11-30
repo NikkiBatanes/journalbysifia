@@ -141,7 +141,8 @@ export async function subscriberHistoryRequest(owner: string, audience: string, 
   }};
 }
 
-export async function replacementPracticeParams(owner: string, audience: string, value: unknown) {
+export async function replacementDeviceParams(owner: string, audience: string, value: unknown,
+  mode: 'practice-replacement' | 'subscriber-replacement') {
   if (!value || typeof value !== 'object' || !uuid.test(owner) || !/^[a-z0-9-]{1,100}$/.test(audience))
     throw new Error('Invalid replacement request');
   const proof = value as Record<string, unknown>;
@@ -155,7 +156,8 @@ export async function replacementPracticeParams(owner: string, audience: string,
       typeof challengeId !== 'string' || !uuid.test(challengeId) || typeof vaultId !== 'string' || !uuid.test(vaultId) ||
       typeof verifierHex !== 'string' || typeof recoverySignatureHex !== 'string' || typeof signatureHex !== 'string')
     throw new Error('Incomplete replacement proof');
-  const message = JSON.stringify(['journal-cloud/lost-device/v1', audience, owner, challengeId, vaultId, publicKeyHex]);
+  const operation = mode === 'subscriber-replacement' ? 'journal-cloud/subscriber-replacement/v1' : 'journal-cloud/lost-device/v1';
+  const message = JSON.stringify([operation, audience, owner, challengeId, vaultId, publicKeyHex]);
   const candidate = await verifyDeviceMessage({publicKeyHex, signatureHex}, message);
   const verifier = await crypto.subtle.importKey('raw', decodeHex(verifierHex,32), 'Ed25519', false, ['verify']);
   if (!await crypto.subtle.verify('Ed25519', verifier, decodeHex(recoverySignatureHex,64), new TextEncoder().encode(message)))

@@ -34,7 +34,8 @@ int main(int argc, char **argv) {
     try { proof(); return 1; } catch (const std::runtime_error &) {}
     fingerprint.front() ^= 1;
     std::cout << "{\"wrapped\":\"" << encodeHex(envelope) << "\",\"fingerprint\":\"" << encodeHex(fingerprint)
-              << "\",\"proof\":" << validProof << "}\n";
+              << "\",\"proof\":" << validProof << ",\"replacement\":"
+              << subscriber::replacement(owner, audience, challenge, vaultId, device, encodeHex(recovery.bytes)) << "}\n";
     return 0;
   }
   if (argc != 2) return 2;
