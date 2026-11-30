@@ -2071,6 +2071,8 @@ A native test on two iPhone simulators encrypted a synthetic note and PNG on the
 
 The hosted end-to-end restore on a fresh subscriber installation is still pending. It needs a subscriber test environment with a verified entitlement, an existing backup and its recovery code. The current sandbox purchases do not open the production vault.
 
+A separate Supabase project now runs on the test Mac. Its database, SQL Editor and API accept connections on the loopback interface. The four subscriber functions responded to local HTTP checks. A development build can use the local API for device registration, backup history, upload and download. All 43 tests in the nine subscriber suites passed. The next device check requires setting up the local database and restoring a saved note and photo on a fresh simulator using the app.
+
 ## Primary references checked on 2026-11-03
 
 - [Apple App Review Guidelines, payments/subscriptions](https://developer.apple.com/app-store/review/guidelines/): mobile subscription checkout baseline and subscription disclosures. Regional alternative-payment programs require separate review if later used.

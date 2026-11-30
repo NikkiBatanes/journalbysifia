@@ -41,7 +41,7 @@ async function withSubscriberDownload<T>(owner: string, backup: SubscriberBackup
     throw new Error('Invalid recovery code or backup');
   }
   const route = 'journal-cloud-subscriber-history';
-  const {currentToken, request, audience} = subscriberConnection(owner, route);
+  const {currentToken, request, audience, endpoint} = subscriberConnection(owner, route);
   await currentToken();
   const archive: typeof import('../native/NativeJournalArchiveCrypto').default =
     require('../native/NativeJournalArchiveCrypto').default;
@@ -51,7 +51,7 @@ async function withSubscriberDownload<T>(owner: string, backup: SubscriberBackup
   if (typeof challengeId !== 'string' || !journalUuid.test(challengeId)) throw new Error('Invalid download challenge');
   const proof = await archive.subscriberDownloadProof(owner, audience, challengeId, backup.snapshotId);
   if (proof.publicKeyHex !== publicKeyHex) throw new Error('Device key changed');
-  const response = await fetch('https://' + audience + '.supabase.co/functions/v1/' + route, {
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: {Authorization: 'Bearer ' + await currentToken(), apikey: ENV.SUPABASE_ANON_KEY,
       'Content-Type': 'application/json', Accept: 'application/octet-stream'},

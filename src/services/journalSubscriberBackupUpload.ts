@@ -17,7 +17,7 @@ type UploadStatus = 'queued' | 'stored' | 'empty' | 'too_large';
 
 export function uploadSubscriberBackup(owner: string, selection?: Selection): Promise<UploadStatus> {
   return subscriberDeviceRequests.runExclusive(async () => {
-    const {audience, currentToken, request} = subscriberConnection(owner, route);
+    const {audience, currentToken, request, endpoint} = subscriberConnection(owner, route);
     await currentToken();
     const archive: typeof import('../native/NativeJournalArchiveCrypto').default =
       require('../native/NativeJournalArchiveCrypto').default;
@@ -65,7 +65,7 @@ export function uploadSubscriberBackup(owner: string, selection?: Selection): Pr
       if (typeof challengeId !== 'string' || !journalUuid.test(challengeId)) throw new Error('Invalid upload challenge');
       const signed = await archive.subscriberUploadProof(owner, audience, challengeId, snapshotId, ciphertext);
       if (signed.publicKeyHex !== publicKeyHex || !/^[0-9a-f]{64}$/.test(signed.digest)) throw new Error('Invalid device proof');
-      const response = await fetch('https://' + audience + '.supabase.co/functions/v1/' + route, {
+      const response = await fetch(endpoint, {
         method: 'POST', headers: {Authorization: 'Bearer ' + await currentToken(), apikey: ENV.SUPABASE_ANON_KEY,
           'Content-Type': 'application/octet-stream', 'X-Journal-Proof': JSON.stringify({publicKeyHex, challengeId, snapshotId,
             signatureHex: rawDeviceSignature(signed.signatureDer), ciphertextBytes: bytes.length, manifestSha256: signed.digest})},

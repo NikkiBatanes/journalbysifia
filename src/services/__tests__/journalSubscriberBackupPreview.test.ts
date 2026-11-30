@@ -12,6 +12,7 @@ const mockRestore = jest.fn();
 jest.mock('../journalSavedSessionNoteRestore', () => ({restoreSavedSessionNote: (...args: unknown[]) => mockRestore(...args)}));
 jest.mock('../journalSubscriberConnection', () => ({subscriberConnection: () => ({
   currentToken: mockToken, request: mockRequest, audience: 'journal-test',
+  endpoint: 'https://journal-test.supabase.co/functions/v1/journal-cloud-subscriber-history',
 })}));
 jest.mock('../../config/environment', () => ({ENV: {SUPABASE_ANON_KEY: 'fixture'}}));
 jest.mock('../journalSubscriberEnrollment', () => ({enrolledSubscriberWrapper: (...args: unknown[]) => mockWrapper(...args)}));

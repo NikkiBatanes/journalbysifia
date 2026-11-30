@@ -3,7 +3,9 @@ import {journalUuid as uuid} from './journalRecoveryWrapper';
 import {supabase} from './supabaseClient';
 
 export function subscriberConnection(owner: string, route: 'journal-cloud-subscriber-history' | 'journal-cloud-subscriber-device' | 'journal-cloud-subscriber-replacement' | 'journal-cloud-subscriber-upload') {
-  const audience = /^https:\/\/([a-z0-9-]{1,100})\.supabase\.co\/?$/.exec(ENV.SUPABASE_URL)?.[1];
+  const origin = ENV.SUPABASE_URL.replace(/\/$/, '');
+  const localSimulator = __DEV__ && ENV.isDevelopment && origin === 'http://127.0.0.1:55321';
+  const audience = localSimulator ? 'journal-recovery-local' : /^https:\/\/([a-z0-9-]{1,100})\.supabase\.co$/.exec(origin)?.[1];
   if (!audience || !uuid.test(owner)) throw new Error('Invalid Journal account or project');
 
   async function currentToken() {
@@ -20,5 +22,5 @@ export function subscriberConnection(owner: string, route: 'journal-cloud-subscr
     return data;
   }
 
-  return {audience, currentToken, request};
+  return {audience, endpoint: origin + '/functions/v1/' + route, currentToken, request};
 }

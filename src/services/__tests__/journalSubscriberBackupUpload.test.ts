@@ -24,6 +24,7 @@ const mockFetch = jest.fn();
 const originalFetch = global.fetch;
 jest.mock('../journalSubscriberConnection', () => ({subscriberConnection: () => ({
   currentToken: mockSession, request: mockRequest, audience: 'journal-test',
+  endpoint: 'https://journal-test.supabase.co/functions/v1/journal-cloud-subscriber-upload',
 })}));
 jest.mock('../../config/environment', () => ({ENV: {SUPABASE_ANON_KEY: 'fixture'}}));
 jest.mock('../journalSubscriberEnrollment', () => ({enrolledSubscriberWrapper: async () => ({vaultId: 'vault'}),
