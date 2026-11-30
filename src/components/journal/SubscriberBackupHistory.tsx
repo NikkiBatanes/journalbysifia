@@ -1,11 +1,15 @@
-import React, {useEffect, useRef, useState} from 'react';
-import {AppState, Button, TextInput, View} from 'react-native';
+import React, {useCallback, useRef, useState} from 'react';
+import {AppState, Button, DeviceEventEmitter, TextInput, View} from 'react-native';
+import {useFocusEffect} from '@react-navigation/native';
 import ThemedText from '../common/ThemedText';
 import {listSubscriberBackups, type SubscriberBackup} from '../../services/journalSubscriberBackupHistory';
 import {previewSubscriberBackup, restoreSubscriberNoteCopy} from '../../services/journalSubscriberBackupPreview';
 
 export default function SubscriberBackupHistory({owner}: {owner: string}) {
   const [versions, setVersions] = useState<SubscriberBackup[] | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const historyOpened = useRef(false);
+  const historyRevision = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const request = useRef<symbol | null>(null);
@@ -19,16 +23,49 @@ export default function SubscriberBackupHistory({owner}: {owner: string}) {
     setCode('');
     setMessage('');
   }
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', state => {
-      if (state !== 'active') {
-        request.current = null;
-        setBusy(false);
-        closePreview();
-      }
-    });
-    return () => {request.current = null; sub.remove();};
+  const load = useCallback(async () => {
+    historyOpened.current = true;
+    const revision = ++historyRevision.current;
+    setLoadingHistory(true);
+    setError(false);
+    try {
+      const rows = await listSubscriberBackups(owner);
+      if (historyRevision.current === revision) setVersions(rows);
+    } catch {
+      if (historyRevision.current === revision) setError(true);
+    } finally {
+      if (historyRevision.current === revision) setLoadingHistory(false);
+    }
   }, [owner]);
+
+  useFocusEffect(useCallback(() => {
+    let state = AppState.currentState;
+    function clearSensitiveState() {
+      historyRevision.current++;
+      request.current = null;
+      setBusy(false);
+      setLoadingHistory(false);
+      closePreview();
+    }
+    function refreshIfOpen() {
+      if (historyOpened.current && state !== 'background' && state !== 'inactive') void load();
+    }
+    refreshIfOpen();
+    const stored = DeviceEventEmitter.addListener('journalSubscriberBackupStored', (account: string) => {
+      if (account === owner) refreshIfOpen();
+    });
+    const sub = AppState.addEventListener('change', next => {
+      if (state === next) return;
+      state = next;
+      if (state === 'active') refreshIfOpen();
+      else clearSensitiveState();
+    });
+    return () => {
+      stored.remove();
+      sub.remove();
+      clearSensitiveState();
+    };
+  }, [load, owner]));
 
   async function preview() {
     if (!selected || request.current) return;
@@ -69,27 +106,6 @@ export default function SubscriberBackupHistory({owner}: {owner: string}) {
     }
   }
 
-  async function load() {
-    if (request.current) return;
-    const id = Symbol();
-    request.current = id;
-    setBusy(true);
-    setError(false);
-    setVersions(null);
-    closePreview();
-    try {
-      const rows = await listSubscriberBackups(owner);
-      if (request.current === id) setVersions(rows);
-    } catch {
-      if (request.current === id) setError(true);
-    } finally {
-      if (request.current === id) {
-        request.current = null;
-        setBusy(false);
-      }
-    }
-  }
-
   return <View>
     <ThemedText weight="semiBold">Recent cloud backups</ThemedText>
     {versions?.length === 0 && <ThemedText>No cloud backups have been saved yet.</ThemedText>}
@@ -111,6 +127,6 @@ export default function SubscriberBackupHistory({owner}: {owner: string}) {
       <Button title="Close preview" onPress={closePreview} disabled={busy} />
     </View>}
     {error && <ThemedText>Couldn’t load your backups. Check your connection and use a phone enrolled with Journal Cloud.</ThemedText>}
-    <Button title={busy && !selected ? 'Loading backups…' : versions ? 'Refresh backups' : 'View recent backups'} onPress={load} disabled={busy} />
+    <Button title={loadingHistory ? 'Loading backups…' : versions ? 'Refresh backups' : 'View recent backups'} onPress={load} disabled={loadingHistory || busy} />
   </View>;
 }

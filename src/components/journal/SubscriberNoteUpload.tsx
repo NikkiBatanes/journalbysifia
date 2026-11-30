@@ -43,7 +43,7 @@ export default function SubscriberNoteUpload({owner}: {owner: string}) {
           }
           setNotes(null);
           setMessage(status === 'empty' ? 'There is no pending backup on this phone.' :
-            'Session Note backed up. Open or refresh Recent cloud backups to see it.');
+            'Session Note backed up. See Recent cloud backups for this version.');
         }
       }
     } catch {

@@ -299,7 +299,7 @@ describe('subscriber restore', () => {
       return 'stored';
     });
     jest.requireMock('../../services/journalSubscriberBackupHistory').listSubscriberBackups
-      .mockImplementationOnce(async () => stored ? [backup] : []);
+      .mockResolvedValueOnce([]).mockImplementationOnce(async () => stored ? [backup] : []);
     mockPreviewBackup.mockResolvedValueOnce({records: 1, photos: 1, sessionNote: {title: note.title, date: note.selected_date}});
     mockRestoreCopy.mockResolvedValueOnce({added: true});
     const previousState = AppState.currentState;
@@ -307,6 +307,8 @@ describe('subscriber restore', () => {
     try {
       const page = render(<JournalCloudScreen />);
       await page.findByText('0 B of 5 GB used, including pending uploads');
+      fireEvent.press(page.getByText('View recent backups'));
+      await page.findByText('No cloud backups have been saved yet.');
       fireEvent.press(await page.findByText('Choose a Session Note'));
       fireEvent.press(await page.findByText('Photo journal · 2026-11-28'));
       fireEvent.changeText(page.getByLabelText('Recovery code for upload'), code);
@@ -318,7 +320,6 @@ describe('subscriber restore', () => {
       fireEvent.press(page.getByText('Back up selected note'));
       await page.findByText('2 KB of 5 GB used, including pending uploads');
       expect(upload).toHaveBeenCalledWith(owner, {note, code});
-      fireEvent.press(page.getByText('View recent backups'));
       fireEvent.press(await page.findByText(/ · 2 KB$/));
       fireEvent.changeText(page.getByLabelText('Backup recovery code'), code);
       fireEvent.press(page.getByText('Preview backup'));
@@ -466,7 +467,8 @@ it('previews the selected subscriber backup and clears it on sign out', async ()
 
 it('restores the older of two subscriber backups only after the user chooses a separate copy', async () => {
   const backup = {snapshotId: 'selected-version', bytes: 1500, createdAt: '2026-11-28T12:00:00Z'};
-  jest.requireMock('../../services/journalSubscriberBackupHistory').listSubscriberBackups.mockResolvedValueOnce([
+  const list = jest.requireMock('../../services/journalSubscriberBackupHistory').listSubscriberBackups;
+  list.mockResolvedValueOnce([
     {snapshotId: 'newer-version', bytes: 4096, createdAt: '2026-11-29T12:00:00Z'},
     backup,
   ]);
@@ -485,6 +487,13 @@ it('restores the older of two subscriber backups only after the user chooses a s
     expect(await page.findByText('Sunday journal')).toBeTruthy();
     expect(mockPreviewBackup).toHaveBeenCalledWith('returning-owner', backup, 'c'.repeat(64));
     expect(mockRestoreCopy).not.toHaveBeenCalled();
+    const previousCalls = list.mock.calls.length;
+    act(() => DeviceEventEmitter.emit('journalSubscriberBackupStored', 'different-owner'));
+    expect(list).toHaveBeenCalledTimes(previousCalls);
+    list.mockResolvedValueOnce([{snapshotId: 'latest-version', bytes: 8192, createdAt: '2026-11-30T12:00:00Z'}, backup]);
+    await act(async () => { DeviceEventEmitter.emit('journalSubscriberBackupStored', 'returning-owner'); });
+    expect(page.getByText(/8 KB/i)).toBeTruthy();
+    expect(page.getByText('Sunday journal')).toBeTruthy();
     fireEvent.press(page.getByText('Restore as a separate note'));
     expect(await page.findByText('Recovered copy saved to your journal.')).toBeTruthy();
     expect(mockRestoreCopy).toHaveBeenCalledWith('returning-owner', backup, 'c'.repeat(64), expect.any(Function));
