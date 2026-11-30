@@ -1,0 +1,3 @@
+// Apply only when archiving the internal local-backup preview.
+JOURNAL_BACKUP_FLAGS_JournalArchiveCrypto = JOURNAL_LOCAL_BACKUP_PREVIEW=1
+GCC_PREPROCESSOR_DEFINITIONS = $(inherited) $(JOURNAL_BACKUP_FLAGS_$(TARGET_NAME))
