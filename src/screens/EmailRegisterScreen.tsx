@@ -17,6 +17,7 @@ import {
   StatusBar,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { readJournalLocalProfile } from '../storage/journalLocalProfile';
 import { useAuth } from '../context/IndustryStandardAuthContext';
 import { withErrorBoundary } from '../components/ErrorBoundary/withErrorBoundary';
 import { Colors } from '../theme/colors';
@@ -46,7 +47,7 @@ const EmailRegisterScreen: React.FC<Props> = ({ navigation }) => {
   const [svH, setSvH] = useState<number>(0);
   const [contentH, setContentH] = useState<number>(0);
   const scrollRef = useRef<ScrollView | null>(null);
-  const firstNameInputRef = useRef<any>(null);
+  const [nameMode, setNameMode] = useState<'loading' | 'saved' | 'edit'>('loading');
   const { signUp, loading } = useAuth(); // Removed unused user variable
 
   // Responsive logo sizing for different devices
@@ -169,7 +170,7 @@ const EmailRegisterScreen: React.FC<Props> = ({ navigation }) => {
     }
 
     Keyboard.dismiss();
-    const { error: signUpError } = await signUp(emailTrim, password, {
+    const { error: signUpError, needsEmailConfirmation } = await signUp(emailTrim, password, {
       firstName: first,
       lastName: last,
     });
@@ -184,7 +185,9 @@ const EmailRegisterScreen: React.FC<Props> = ({ navigation }) => {
       setError(signUpError.message || 'Registration failed. Please try again.');
       return;
     }
-    // Auth state change switches stacks; Splash reads post_auth_redirect and navigates to OnboardingPersonalization.
+    if (needsEmailConfirmation) {
+      navigation.replace('EmailLogin', { confirmationEmail: emailTrim });
+    }
   };
 
   const handleLogin = () => {
@@ -217,11 +220,19 @@ const EmailRegisterScreen: React.FC<Props> = ({ navigation }) => {
     };
   }, []);
 
-  // Auto-focus first name input on mount
   useEffect(() => {
-    setTimeout(() => {
-      firstNameInputRef.current?.focus();
-    }, 100);
+    let mounted = true;
+    readJournalLocalProfile().then(saved => {
+      if (!mounted) return;
+      const first = typeof saved.first_name === 'string' ? saved.first_name.trim() : '';
+      const last = typeof saved.last_name === 'string' ? saved.last_name.trim() : '';
+      setFirstName(first);
+      setLastName(last);
+      setNameMode(first && last ? 'saved' : 'edit');
+    }).catch(() => {
+      if (mounted) setNameMode('edit');
+    });
+    return () => { mounted = false; };
   }, []);
 
   return (
@@ -285,11 +296,10 @@ const EmailRegisterScreen: React.FC<Props> = ({ navigation }) => {
 
         {/* Form */}
         <View style={dynamicStyles.formContainer}>
-          <View style={styles.nameRow}>
+          {nameMode === 'edit' && <View style={styles.nameRow}>
             <View style={[styles.inputContainer, styles.nameInput]}>
               <Ionicons name="person" size={20} color={Colors.alertCoral} style={styles.inputIcon} />
               <ThemedTextInput
-                ref={firstNameInputRef}
                 style={styles.input}
                 placeholder="First Name"
                 placeholderTextColor="rgba(255,255,255,0.5)"
@@ -343,7 +353,7 @@ const EmailRegisterScreen: React.FC<Props> = ({ navigation }) => {
                 keyboardAppearance="dark"
               />
             </View>
-          </View>
+          </View>}
 
           <View style={styles.inputContainer}>
             <Ionicons name="mail" size={20} color={Colors.alertCoral} style={styles.inputIcon} />
@@ -424,7 +434,7 @@ const EmailRegisterScreen: React.FC<Props> = ({ navigation }) => {
           <TouchableOpacity
             style={[styles.primaryButton, styles.finishButton]}
             onPress={handleRegister}
-            disabled={loading}
+            disabled={loading || nameMode === 'loading'}
             onLayout={(e) => {
               setCtaY(e.nativeEvent.layout.y);
               setCtaH(e.nativeEvent.layout.height);

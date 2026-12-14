@@ -139,6 +139,14 @@ The internal Restore purchases change passed 143 tests across the eight billing 
 
 On November 29 the iPhone Duo tester reported that Restore purchases restored an active sandbox subscription and that the server confirmed production cloud access was off. This complements the inactive-subscription result on the Pixel. Both checks exercised the customer-facing Restore purchases button. Recovery of a missing production purchase remains open.
 
+### Production checkout client path (prepared, disabled)
+
+The app now has a separate `JOURNAL_CLOUD_PRODUCTION_PURCHASE` build setting. It is `false` in the checked-in example files and must remain false in release configuration until the production launch is explicitly approved. With the flag off, normal users still see the preview and cannot open checkout; the internal sandbox flow remains restricted to its existing verified QA accounts.
+
+When deliberately enabled in a controlled build, a confirmed Journal account can purchase through the current RevenueCat offering. The app does not grant cloud access from the SDK receipt: it calls the signed-in first-purchase recovery endpoint, which verifies a production Apple or Google subscription before the entitlement screen can show active access. A sandbox purchase can complete for store review, but the app reports that it is a test purchase and does not call the production grant path. Unconfirmed or signed-out users cannot purchase; the screen directs signed-out users to account creation or sign-in. The existing production restore flag remains independently supported, and foreground upload resumption is enabled when either production purchase or restore is configured.
+
+This is client wiring only. No store transaction was made, no production feature flag was turned on, and no Supabase SQL or hosted configuration was changed in this step. Before enabling checkout, finish review of the product/prices and legal copy, and prepare the release build configuration on both platforms.
+
 ## Recommended billing path
 
 Use Apple In-App Purchase and Google Play Billing for purchases made inside the

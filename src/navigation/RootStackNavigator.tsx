@@ -1,8 +1,9 @@
 // src/navigation/RootStackNavigator.tsx
 import React from 'react';
-import { Platform } from 'react-native';
+import { Platform, useWindowDimensions } from 'react-native';
 import {
   createNativeStackNavigator,
+  type NativeStackNavigationOptions,
 } from '@react-navigation/native-stack';
 // Removed CommonActions import as we navigate directly to UserProfile
 import { Colors } from '../theme/colors';
@@ -164,6 +165,20 @@ const PlaybookDetailScreenWithProvider: React.FC<any> = (props) => {
 
 // Screen options functions
 
+function backupSheetHeader(label: string, close: () => void): NativeStackNavigationOptions {
+  if (Platform.OS !== 'ios') return {headerShown: false};
+  return {
+    headerShown: true,
+    headerTitle: '',
+    headerBackVisible: false,
+    headerShadowVisible: false,
+    headerStyle: {backgroundColor: Colors.lightBackground},
+    unstable_headerRightItems: () => [{
+      type: 'button', label, icon: {type: 'sfSymbol', name: 'xmark'}, tintColor: Colors.sage, onPress: close,
+    }],
+  };
+}
+
 interface RootStackNavigatorProps {
   isAuthenticated: boolean;
   handleLogin: () => void;
@@ -181,6 +196,10 @@ export default function RootStackNavigator({
   onLogin: _onLogin, // Prefix with underscore to indicate intentionally unused
   initialRouteName = 'MainTabs',
 }: RootStackNavigatorProps) {
+  const {width, height, fontScale} = useWindowDimensions();
+  // Short and unfolded windows need the available height for the keyboard and actions.
+  const fullHeightBackup = Platform.OS === 'ios' && (height < 700 || width >= height || fontScale > 1.3);
+
   // Start directly with TransformJourney - navigation logic moved there
   // including post_auth_redirect, completion checks, and authentication state
 
@@ -246,14 +265,34 @@ export default function RootStackNavigator({
       />
 
       <Stack.Screen
+        name="LocalBackup"
+        getComponent={() => require('../screens/LocalBackupScreen').default}
+        options={({navigation}) => ({
+          ...backupSheetHeader('Close local backup', () => navigation.goBack()),
+          presentation: 'formSheet',
+          animation: 'slide_from_bottom',
+          sheetAllowedDetents: fullHeightBackup ? [1] : [0.72, 1],
+          sheetCornerRadius: 28,
+          sheetGrabberVisible: true,
+          sheetExpandsWhenScrolledToEdge: true,
+          contentStyle: {backgroundColor: Colors.lightBackground},
+        })}
+      />
+
+      <Stack.Screen
         name="JournalCloud"
         component={JournalCloudScreen as React.ComponentType}
-        options={{
-          headerShown: false,
-          presentation: 'fullScreenModal',
+        options={({navigation}) => ({
+          ...backupSheetHeader('Close Journal Cloud', () => navigation.goBack()),
+          presentation: Platform.OS === 'ios' ? 'formSheet' : 'fullScreenModal',
           animation: 'slide_from_bottom',
+          sheetAllowedDetents: fullHeightBackup ? [1] : [0.88, 1],
+          sheetInitialDetentIndex: 0,
+          sheetCornerRadius: 28,
+          sheetGrabberVisible: true,
+          sheetExpandsWhenScrolledToEdge: true,
           contentStyle: {backgroundColor: Colors.lightBackground},
-        }}
+        })}
       />
 
       <Stack.Screen

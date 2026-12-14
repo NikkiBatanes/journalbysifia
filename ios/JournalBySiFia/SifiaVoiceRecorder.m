@@ -11,4 +11,6 @@ RCT_EXTERN_METHOD(stopRecording:(RCTPromiseResolveBlock)resolve
 RCT_EXTERN_METHOD(cancelRecording:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(archiveRecording:(NSString *)leaf resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+
 @end

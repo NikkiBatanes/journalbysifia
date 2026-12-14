@@ -597,9 +597,10 @@ export function captureJournalForAdditions(storage: JournalBackupRestoreStorage,
 }
 
 export function addReviewedJournalEntries(storage: JournalBackupRestoreStorage, coordinator: JournalBackupRestoreMutationCoordinator,
-  plan: JournalBackupRestorePlan, reviewed: ReadonlyMap<string, string>, transactionId: string, checkOwner?: () => Promise<unknown>) {
+  plan: JournalBackupRestorePlan, reviewed: ReadonlyMap<string, string>, transactionId: string, checkOwner?: () => Promise<unknown>,
+  recheckRecords?: () => Promise<unknown>) {
   return coordinator.runExclusive(() => withPartCleanup(storage, () =>
-    executeJournalBackupRestoreExclusive(storage, plan, transactionId, reviewed, 'add', checkOwner)));
+    executeJournalBackupRestoreExclusive(storage, plan, transactionId, reviewed, 'add', checkOwner, recheckRecords)));
 }
 
 /** Capture the reviewed values while holding the journal queue. Confirm reacquires
@@ -652,6 +653,7 @@ const executeJournalBackupRestoreExclusive = async (
   reviewed?: ReadonlyMap<string, string | null>,
   mode: 'replace' | 'add' = 'replace',
   checkOwner?: () => Promise<unknown>,
+  recheckRecords?: () => Promise<unknown>,
 ): Promise<JournalBackupRestoreExecutionResult> => {
   assertSafeTransactionId(transactionId);
   const {ownedKeys, snapshotKeys, before} = await inspectRestoreDestination(storage, plan);
@@ -678,6 +680,7 @@ const executeJournalBackupRestoreExclusive = async (
     transactionId,
     entries: snapshotKeys.map(key => ({ key, value: before.get(key) ?? null })),
   };
+  await recheckRecords?.();
   await checkOwner?.();
   const serializedSnapshot = serializeSnapshot(snapshot);
   let snapshotPersisted = false;
@@ -704,6 +707,8 @@ const executeJournalBackupRestoreExclusive = async (
       plan.operations.map(operation => [operation.key, operation.value] as const),
     );
     await verifyOperations(storage, plan.operations, mode === 'add' ? ownedKeys : []);
+    // A sign-out during the local write rolls it back before the commit marker.
+    await checkOwner?.();
     await storage.multiSet([
       [
         JOURNAL_RESTORE_RECOVERY_MARKER_KEY,

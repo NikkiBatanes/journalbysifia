@@ -3,6 +3,7 @@ import React, { createContext, useContext, useEffect, useState, useMemo, ReactNo
 import { User, Session, AuthError as SupabaseAuthError } from '@supabase/supabase-js';
 import { supabase } from '../services/supabaseClient';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {journalIdentityFields, readJournalLocalProfile, updateJournalLocalProfile} from '../storage/journalLocalProfile';
 import {setLocalJournalItem} from '../storage/journalItemStorage';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import appleAuth from '@invertase/react-native-apple-authentication';
@@ -37,7 +38,7 @@ interface AuthContextType {
   isAuthenticated: boolean;
   signIn: (email: string, password: string) => Promise<{ error: SupabaseAuthError | null }>;
   signOut: () => Promise<void>;
-  signUp: (email: string, password: string, userData?: { firstName?: string; lastName?: string }) => Promise<{ error: SupabaseAuthError | null }>;
+  signUp: (email: string, password: string, userData?: { firstName?: string; lastName?: string }) => Promise<{ error: SupabaseAuthError | null; needsEmailConfirmation?: boolean }>;
   resetPassword: (email: string) => Promise<{ error: SupabaseAuthError | null }>;
   updatePassword: (newPassword: string) => Promise<{ error: SupabaseAuthError | null }>;
   profile: Record<string, any>;
@@ -105,10 +106,8 @@ export const IndustryStandardAuthProvider = ({ children }: { children: ReactNode
   const localProfileEdited = React.useRef(false);
   useEffect(() => {
     let mounted = true;
-    void AsyncStorage.getItem('journal:local-profile').then(raw => {
-      if (!mounted || localProfileEdited.current || !raw) return;
-      const parsed = safeJsonParse<Record<string, any>>(raw, { fallback: {} });
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) setLocalProfile(parsed);
+    void readJournalLocalProfile().then(saved => {
+      if (mounted && !localProfileEdited.current) setLocalProfile(saved);
     }).catch(error => Logger.warn('Could not load local profile', { reason: String(error) }));
     return () => { mounted = false; };
   }, []);
@@ -850,9 +849,9 @@ export const IndustryStandardAuthProvider = ({ children }: { children: ReactNode
         };
       }
 
-      // Auth state will be updated by the onAuthStateChange listener
-      // Profile creation will be handled by the auth state change handler
-      // Don't set loading to false here - let the listener handle it
+      if (!data.session) {
+        setAuthState(prev => ({ ...prev, loading: false }));
+      }
 
       // Track user signup for analytics
       if (data.user?.id) {
@@ -860,7 +859,7 @@ export const IndustryStandardAuthProvider = ({ children }: { children: ReactNode
         metaAppEventsService.trackRegistration('email');
       }
 
-      return { error: null };
+      return { error: null, needsEmailConfirmation: !data.session };
     } catch (error) {
       Logger.error('Sign up unexpected error', error as Error, {
         component: 'AuthContext',
@@ -1021,8 +1020,7 @@ export const IndustryStandardAuthProvider = ({ children }: { children: ReactNode
   const updateProfile = React.useCallback(async (profileData: Record<string, any>) => {
     try {
       if (!authState.user) {
-        const updated = { ...localProfile, ...profileData };
-        await setLocalJournalItem('journal:local-profile', JSON.stringify(updated));
+        const updated = await updateJournalLocalProfile(profileData);
         localProfileEdited.current = true;
         setLocalProfile(updated);
         return { success: true };
@@ -1043,6 +1041,13 @@ export const IndustryStandardAuthProvider = ({ children }: { children: ReactNode
           userId: authState.user?.id,
         });
         return { success: false, error };
+      }
+
+      const changedIdentity = journalIdentityFields(profileData);
+      if (Object.keys(changedIdentity).length) {
+        const updated = await updateJournalLocalProfile(changedIdentity);
+        localProfileEdited.current = true;
+        setLocalProfile(updated);
       }
 
       // Locally update auth state so UI reflects changes immediately (e.g., avatar_url)
@@ -1082,7 +1087,7 @@ export const IndustryStandardAuthProvider = ({ children }: { children: ReactNode
         } as SupabaseAuthError,
       };
     }
-  }, [authState, localProfile]);
+  }, [authState]);
 
   const updatePreferences = React.useCallback(async (preferences: any) => {
     try {
@@ -1798,9 +1803,13 @@ export const IndustryStandardAuthProvider = ({ children }: { children: ReactNode
     }
   }, []);
 
+  const journalProfile = useMemo(() => authState.user
+    ? {...authState.user.user_metadata, ...journalIdentityFields(localProfile)}
+    : localProfile, [authState.user, localProfile]);
+
   const value: AuthContextType = useMemo(() => ({
     user: authState.user,
-    profile: authState.user?.user_metadata || localProfile,
+    profile: journalProfile,
     preferences: { weekStart: 'monday', ...(authState.user?.user_metadata?.preferences || localPreferences) },
     session: authState.session,
     loading: authState.loading,
@@ -1817,7 +1826,7 @@ export const IndustryStandardAuthProvider = ({ children }: { children: ReactNode
     signInWithApple,
     refreshSession,
     isLoggingOut,
-  }), [authState, localPreferences, localProfile, signIn, signOut, signUp, resetPassword, updatePassword, updateProfile, updatePreferences, signInWithGoogle, signInWithApple, refreshSession, isLoggingOut]);
+  }), [authState, localPreferences, journalProfile, signIn, signOut, signUp, resetPassword, updatePassword, updateProfile, updatePreferences, signInWithGoogle, signInWithApple, refreshSession, isLoggingOut]);
 
   return (
     <AuthContext.Provider value={value}>

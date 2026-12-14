@@ -94,6 +94,17 @@ const legacyJournalTypes = [
 const legacyJournalKey = new RegExp(
   '^journal_(?:' + legacyJournalTypes.join('|') + ')_(?:[0-9]{4}-[0-9]{2}-[0-9]{2}_.+|.+_[0-9]{4}-[0-9]{2}-[0-9]{2})$',
 );
+// Legacy Journal and reflection stores used both date/account and account/date.
+export function legacyBackupKeyBelongsTo(key: string, owner: string) {
+  const prefixes = key.startsWith('reflection_log_') ? ['reflection_log_'] : legacyJournalTypes.map(type => 'journal_' + type + '_');
+  return prefixes.some(prefix => {
+    if (!key.startsWith(prefix)) return false;
+    const parts = key.slice(prefix.length).toLowerCase().split('_');
+    const date = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+    return parts.length === 2 && ((parts[0] === owner && date.test(parts[1])) || (parts[1] === owner && date.test(parts[0])));
+  });
+}
+
 const sections = {
   journal: (key: string) => key.startsWith('journal_local:') || key.startsWith('journal_local_singleton:'),
   reflections: (key: string) => key.startsWith('reflection_local:'),

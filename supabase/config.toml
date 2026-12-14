@@ -323,6 +323,10 @@ verify_jwt = false
 [functions.journal-cloud-scheduled-production-check]
 verify_jwt = false
 
+# Only a fresh database-issued dispatch can claim a reminder run.
+[functions.journal-cloud-recovery-reminders]
+verify_jwt = false
+
 [edge_runtime]
 enabled = true
 # Configure one of the supported request policies: `oneshot`, `per_worker`.

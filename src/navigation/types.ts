@@ -2,7 +2,7 @@ import { Playbook } from '../interfaces/playbook';
 
 export type RootStackParamList = {
   // Auth Stack
-  Auth: { screen: 'Login' | 'Register' } | undefined;
+  Auth: { screen: 'Login' | 'Register'; params?: { fromJournalCloud?: boolean } } | undefined;
   Login: { onLogin: () => void } | undefined;
   Register: { onRegister: () => void } | undefined;
 
@@ -36,6 +36,7 @@ export type RootStackParamList = {
   Gospel: { returnTo?: 'More' } | undefined;
   ForMeDay: { mode?: 'celebrate' | 'settings'; returnTo?: 'More' } | undefined;
   UserProfileModal: undefined;
+  LocalBackup: undefined;
   JournalCloud: undefined;
   PlaybookDetail: {
     playbook: Playbook;
@@ -191,7 +192,7 @@ export type BottomTabParamList = {
     selectedDate?: string;
     openNeedModal?: boolean;
   } | undefined;
-  More: {openLocalBackup?: boolean} | undefined;
+  More: undefined;
 };
 
 // This helps with type checking the navigation props

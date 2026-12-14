@@ -39,7 +39,7 @@ it('previews an older version, preserves the selection after a conflict and rest
   fireEvent.press(copy);
   expect(restore.mock.calls).toEqual([['old', 'test-code', 'original'], ['old', 'test-code', 'copy']]);
   await act(async () => finish());
-  expect(page.getByText(/Restored “Sunday reflection \(recovered copy\)”/)).toBeTruthy();
+  expect(page.getByText(/Restored “Sunday reflection”/)).toBeTruthy();
   expect(page.queryByLabelText('Backup recovery code')).toBeNull();
 });
 

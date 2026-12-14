@@ -20,7 +20,7 @@ export default function LocalBackupReminderPreference() {
         setError('');
       }
     }).catch(() => {
-      if (request === revision.current && !writing.current) setError('Couldn’t read your reminder setting. Reopen More to try again.');
+      if (request === revision.current && !writing.current) setError('Couldn’t read your reminder setting. Reopen Local backup to try again.');
     });
     return () => { ++revision.current; };
   }, []));
@@ -55,7 +55,7 @@ export default function LocalBackupReminderPreference() {
 }
 
 const styles = StyleSheet.create({
-  section: {paddingHorizontal: 16, paddingBottom: 16},
+  section: {paddingVertical: 4},
   row: {minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 12},
   label: {flex: 1},
 });

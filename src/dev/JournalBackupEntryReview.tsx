@@ -36,7 +36,6 @@ export function JournalBackupEntryReview({groups}: {groups: Record<ReviewGroup, 
   }
   return <View style={styles.review}>
     <Text accessibilityRole="header" style={[text, styles.bold]}>Restore review</Text>
-    <Text style={text}>Compare journal entries, reflections, prayers, prayer, guided reflection and Session Note drafts, Bible studies, routine drafts, routine progress and Reviews. This preview makes no changes.</Text>
     {category ? <>
       <Text accessibilityRole="header" style={[text, styles.bold]}>{category.label}</Text>
       <Text style={text}>{category.explanation}</Text>
@@ -52,9 +51,9 @@ export function JournalBackupEntryReview({groups}: {groups: Record<ReviewGroup, 
       {action('Back to summary', () => setSelected(null))}
     </> : categories.map(({group, label}) => {
       const count = groups[group].length;
-      if (!count && group === 'backupOnlyDeletions') {return null;}
+      if (!count) {return null;}
       const summary = label + ' · ' + count;
-      return count ? action(summary, () => {setPage(0); setSelected(group);}) : <Text key={group} style={text}>{summary}</Text>;
+      return action(summary, () => {setPage(0); setSelected(group);});
     })}
   </View>;
 }

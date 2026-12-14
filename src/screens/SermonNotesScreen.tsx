@@ -1,5 +1,5 @@
 import {isSavedNotePracticeAccount} from '../dev/savedNotePracticeAccount';
-import {isManagedJournalPhoto, resolveJournalPhoto} from '../storage/journalManagedPhoto';
+import {needsJournalPhotoResolution, resolveJournalPhoto} from '../storage/journalManagedPhoto';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   Alert,
@@ -1253,7 +1253,7 @@ const SermonNotesScreen = ({navigation, route}: any) => {
     try {
       const exportBlocks: NoteBlock[] = [];
       for (const block of prepareJournalBlocksForSave(blocks)) {
-        exportBlocks.push(block.kind === 'photo' && block.uri && isManagedJournalPhoto(block.uri)
+        exportBlocks.push(block.kind === 'photo' && block.uri && needsJournalPhotoResolution(block.uri)
           ? {...block, uri: await resolveJournalPhoto(block.uri)} : block);
       }
       const blockHtml = exportBlocks

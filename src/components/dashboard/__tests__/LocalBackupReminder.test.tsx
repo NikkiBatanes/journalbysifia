@@ -48,7 +48,7 @@ it('requires opt-in, opens local backup when due and starts the week again after
   expect(today.queryByRole('button')).toBeNull();
   await act(async () => {jest.advanceTimersByTime(day);});
   fireEvent.press(today.getByRole('button'));
-  expect(mockNavigate).toHaveBeenCalledWith('More', {openLocalBackup: true});
+  expect(mockNavigate).toHaveBeenCalledWith('LocalBackup');
   today.unmount();
 
   storage.set(lastExportKey, new Date().toISOString());

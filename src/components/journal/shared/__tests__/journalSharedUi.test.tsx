@@ -315,7 +315,9 @@ describe('shared Journal UI extraction', () => {
     }
   });
 
-  it('passes the protected photo to the editor only after the library photo has been saved', async () => {
+  it('passes the protected photo to the editor only after the library photo has been saved in a release build', async () => {
+    const previousDev = __DEV__;
+    Object.assign(globalThis, {__DEV__: false});
     const image = {uri: 'file:///picker.jpg', name: 'vacation.jpg', type: 'image/jpeg'};
     const retained = 'journal-photo://saved.jpg';
     const pick = jest.spyOn(pickerService, 'pickImageFromSource').mockResolvedValue(image);
@@ -338,6 +340,7 @@ describe('shared Journal UI extraction', () => {
         view.unmount();
       }
     } finally {
+      Object.assign(globalThis, {__DEV__: previousDev});
       pick.mockRestore();
       retain.mockRestore();
       alert.mockRestore();

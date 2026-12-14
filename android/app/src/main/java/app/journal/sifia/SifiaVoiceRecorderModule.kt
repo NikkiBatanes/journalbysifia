@@ -6,6 +6,9 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -98,6 +101,28 @@ class SifiaVoiceRecorderModule(
     }
     releaseRecorder(deleteFile = true)
     promise.resolve(null)
+  }
+
+  @ReactMethod
+  fun archiveRecording(leaf: String, promise: Promise) {
+    try {
+      require(leaf.length == 40 && leaf.endsWith(".m4a") &&
+        UUID.fromString(leaf.dropLast(4)).toString().equals(leaf.dropLast(4), ignoreCase = true))
+      val source = File(File(reactContext.filesDir, "voice-notes"), leaf)
+      val target = File(reactContext.cacheDir, "rn_image_picker_lib_temp_" + leaf)
+      val original = Os.lstat(source.path)
+      check(source != recordingFile && OsConstants.S_ISREG(original.st_mode))
+      try {
+        Os.link(source.path, target.path)
+      } catch (error: ErrnoException) {
+        if (error.errno != OsConstants.EEXIST) throw error
+      }
+      val staged = Os.lstat(target.path)
+      check(staged.st_ino == original.st_ino && staged.st_dev == original.st_dev)
+      promise.resolve(Uri.fromFile(target).toString())
+    } catch (error: Exception) {
+      promise.reject("recording_unavailable", "Journal could not open the saved recording.", error)
+    }
   }
 
   private fun releaseRecorder(deleteFile: Boolean) {

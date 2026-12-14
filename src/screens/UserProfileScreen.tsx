@@ -1,6 +1,4 @@
-import LocalBackupReminderPreference from '../components/journal/LocalBackupReminderPreference';
 import {localBackupAvailable} from '../services/localBackupReminder';
-import type {BottomTabParamList} from '../navigation/types';
 import {journalCloudAccountAccess} from '../services/journalCloudAccountAccess';
 import {useJournalCloudAccountRow} from '../hooks/useJournalCloudAccess';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -96,27 +94,16 @@ interface Props {
   navigation: any;
 }
 
-const LocalBackup = localBackupAvailable
-  ? require('../dev/SampleLocalBackup').default : null;
 
 const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   const noteBlockPreferenceSnapshot = useNoteBlockPreferences();
   const { user, signOut, updatePreferences, preferences: savedPreferences, profile: savedProfile, updateProfile } = useAuth();
-  const {subscriberId: cloudOwner} = journalCloudAccountAccess(user);
-  const cloudRow = useJournalCloudAccountRow(cloudOwner);
+  const {subscriberId: cloudOwner, restoreId, sandboxRestoreOnly} = journalCloudAccountAccess(user);
+  const cloudRow = useJournalCloudAccountRow(cloudOwner, sandboxRestoreOnly ? null : restoreId);
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const route = useRoute();
   const isMoreTab = route.name === 'More';
-  const profileScroll = useRef<ScrollView>(null);
-  const [backupTop, setBackupTop] = useState<number | null>(null);
-  const openLocalBackup = isMoreTab && (route.params as BottomTabParamList['More'])?.openLocalBackup;
-  useFocusEffect(useCallback(() => {
-    if (openLocalBackup && backupTop !== null && profileScroll.current) {
-      profileScroll.current.scrollTo({y: Math.max(0, backupTop - insets.top), animated: false});
-      navigation.setParams({openLocalBackup: undefined});
-    }
-  }, [openLocalBackup, backupTop, insets.top, navigation]));
   const isAndroidSheet = Platform.OS === 'android' && !isMoreTab;
   const theme = useTheme();
   const font = useMemo(() => ({ fontFamily: theme.fontFamily }), [theme.fontFamily]);
@@ -280,8 +267,8 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   // TODO: Add updateProfile and updatePreferences to IndustryStandardAuthContext
   // Form states
   const [profileForm, setProfileForm] = useState({
-    firstName: (user as any)?.firstName || savedProfile?.first_name || '',
-    lastName: (user as any)?.lastName || savedProfile?.last_name || '',
+    firstName: savedProfile?.first_name || (user as any)?.firstName || '',
+    lastName: savedProfile?.last_name || (user as any)?.lastName || '',
     birthDate: savedProfile?.birth_date || '',
   });
 
@@ -1004,8 +991,8 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   useEffect(() => {
     if (savedProfile) {
       const meta = savedProfile;
-      const uFirst = (user as any)?.firstName || meta.first_name || '';
-      const uLast = (user as any)?.lastName || meta.last_name || '';
+      const uFirst = meta.first_name || (user as any)?.firstName || '';
+      const uLast = meta.last_name || (user as any)?.lastName || '';
       // Fallback: derive from full_name if first/last missing
       let firstName = uFirst;
       let lastName = uLast;
@@ -1514,7 +1501,19 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
   const renderJournalCloudSection = () => (
     <View>
       <Text style={[styles.sectionLabel, styles.sectionLabelRight, font]}>ACCOUNT & DATA</Text>
-      {LocalBackup && <View style={styles.menuContainer}><LocalBackup /><LocalBackupReminderPreference /></View>}
+      {localBackupAvailable && <View style={styles.menuContainer}>
+        <TouchableOpacity accessibilityRole="button" style={[styles.menuItem, styles.menuItemSpaced]}
+          onPress={() => navigateFromRoot(navigation, 'LocalBackup')}>
+          <View style={styles.menuIconBox}>
+            <Ionicons name="folder-outline" size={18} color={Colors.sage} />
+          </View>
+          <View style={styles.featureMenuCopy}>
+            <Text style={[styles.featureMenuTitle, font]}>Local backup &amp; restore</Text>
+            <Text style={[styles.featureMenuSubtitle, font]}>Save or restore an encrypted file.</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={20} color={theme.colors.chevronColor} />
+        </TouchableOpacity>
+      </View>}
       <View style={styles.menuContainer}>
         <TouchableOpacity
           style={[styles.menuItem, styles.menuItemSpaced]}
@@ -1529,9 +1528,7 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
           </View>
           <View style={styles.featureMenuCopy}>
             <Text style={[styles.featureMenuTitle, font]}>{cloudRow.title}</Text>
-            <Text style={[styles.featureMenuSubtitle, font]}>
-              {cloudRow.subtitle}
-            </Text>
+            {cloudRow.subtitle && <Text style={[styles.featureMenuSubtitle, font]}>{cloudRow.subtitle}</Text>}
           </View>
           <Ionicons name="chevron-forward" size={20} color={theme.colors.chevronColor} />
         </TouchableOpacity>
@@ -2667,7 +2664,6 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
     <>
       <View style={[styles.bodyContainer, { backgroundColor: theme.colors.lightBackground }]}>
         <ScrollView
-          ref={profileScroll}
           style={styles.scrollView}
           contentInsetAdjustmentBehavior="never"
           contentContainerStyle={[
@@ -2695,9 +2691,7 @@ const UserProfileScreen: React.FC<Props> = ({ navigation }) => {
           {renderEntry(3, renderReflectionSection())}
           {renderEntry(4, renderMenuOptions())}
           {/* POST-LAUNCH: {renderFamilyManagementSection()} */}
-          <View onLayout={event => setBackupTop(event.nativeEvent.layout.y)}>
-            {renderEntry(5, renderJournalCloudSection())}
-          </View>
+          {renderEntry(5, renderJournalCloudSection())}
           {renderEntry(6, renderAppBehaviorSection())}
           {renderEntry(7, renderCommunitySection())}
           {renderEntry(8, renderHelpSupportSection())}

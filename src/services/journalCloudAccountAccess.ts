@@ -17,8 +17,10 @@ export function journalCloudAccountAccess(user: CloudUser | null | undefined) {
     user?.email_confirmed_at && user.email === expectedEmail ? user.id : null;
   const sandboxRestoreOnly = ENV.JOURNAL_CLOUD_STORE_TEST && Platform.OS === 'android' &&
     Boolean(user?.email_confirmed_at) && user?.email === 'journal-recovery-qa-b343a0fd@example.org';
+  const productionPurchaseId = ENV.JOURNAL_CLOUD_PRODUCTION_PURCHASE && !testerId && !sandboxRestoreOnly &&
+    user?.email_confirmed_at ? user.id : null;
   const restoreId = testerId ?? (user?.email_confirmed_at &&
-    (sandboxRestoreOnly || ENV.JOURNAL_CLOUD_PRODUCTION_RESTORE) ? user.id : null);
+    (sandboxRestoreOnly || productionPurchaseId || ENV.JOURNAL_CLOUD_PRODUCTION_RESTORE) ? user.id : null);
   const subscriberId = testerId || sandboxRestoreOnly ? null : restoreId;
-  return {testerId, sandboxRestoreOnly, restoreId, subscriberId};
+  return {testerId, productionPurchaseId, sandboxRestoreOnly, restoreId, subscriberId};
 }

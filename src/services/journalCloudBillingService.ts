@@ -1,4 +1,4 @@
-import {Platform} from 'react-native';
+import {NativeModules, Platform} from 'react-native';
 import Purchases, {
   LOG_LEVEL,
   type CustomerInfo,
@@ -32,6 +32,7 @@ export interface JournalCloudBillingSdk {
   configure: (configuration: PurchasesConfiguration) => void;
   logIn: (appUserID: string) => Promise<unknown>;
   logOut: () => Promise<CustomerInfo>;
+  invalidateCustomerInfoCache: () => Promise<void>;
   getCustomerInfo: () => Promise<CustomerInfo>;
   getOfferings: () => Promise<PurchasesOfferings>;
   purchasePackage: (
@@ -49,10 +50,14 @@ interface JournalCloudBillingConfiguration {
 
 export interface JournalCloudEntitlementSnapshot {
   active: boolean;
+  billingPeriod: 'monthly' | 'annual' | null;
   entitlementIdentifier: string;
   expirationDate: string | null;
   willRenew: boolean;
   sandboxStore: string | null;
+  managementURL?: string;
+  // Device billing evidence only. It conveys no account or vault authorization.
+  appStorePeriod?: 'monthly' | 'annual';
 }
 
 export interface JournalCloudOfferingPackageSnapshot {
@@ -126,11 +131,20 @@ export const toJournalCloudEntitlementSnapshot = (
 ): JournalCloudEntitlementSnapshot => {
   const entitlement = customerInfo.entitlements.active[entitlementIdentifier];
 
+  const product = entitlement?.productIdentifier;
+  const playPlan = product === 'journal_cloud' && entitlement?.productPlanIdentifier
+    ? product + ':' + entitlement.productPlanIdentifier : product;
+  let billingPeriod: JournalCloudEntitlementSnapshot['billingPeriod'] = null;
+  if (playPlan && JOURNAL_CLOUD_MONTHLY_PRODUCTS.has(playPlan)) billingPeriod = 'monthly';
+  if (playPlan && JOURNAL_CLOUD_ANNUAL_PRODUCTS.has(playPlan)) billingPeriod = 'annual';
+
   return {
+    billingPeriod,
     active: Boolean(entitlement),
     entitlementIdentifier,
     expirationDate: entitlement?.expirationDate ?? null,
     willRenew: entitlement?.willRenew ?? false,
+    ...(entitlement && customerInfo.managementURL?.startsWith('https://') ? {managementURL: customerInfo.managementURL} : {}),
     sandboxStore: entitlement?.isSandbox ? entitlement.store : null,
   };
 };
@@ -222,12 +236,13 @@ export class JournalCloudBillingCoordinator {
   private disabled = false;
   private currentUserId: string | null = null;
   // A fresh session object also distinguishes sign-out and sign-in to the same account.
-  private requestedSession: {userId: string | null} = {userId: null};
+  private requestedSession: {userId: string | null; purchaseLinkedElsewhere?: boolean} = {userId: null};
   private identityQueue: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly sdk: JournalCloudBillingSdk,
     private readonly configuration: JournalCloudBillingConfiguration,
+    private readonly readAppStoreProduct?: () => Promise<string | null>,
   ) {}
 
   isConfigured(): boolean {
@@ -236,6 +251,14 @@ export class JournalCloudBillingCoordinator {
 
   getAuthenticatedUserId(): string | null {
     return this.currentUserId;
+  }
+
+  hasPurchaseConflict(owner: string | null): boolean {
+    return Boolean(owner && this.requestedSession.userId === owner && this.requestedSession.purchaseLinkedElsewhere);
+  }
+
+  setPurchaseConflict(owner: string, conflicted: boolean): void {
+    if (this.requestedSession.userId === owner) this.requestedSession.purchaseLinkedElsewhere = conflicted;
   }
 
   initialize(userId?: string | null): boolean {
@@ -305,16 +328,26 @@ export class JournalCloudBillingCoordinator {
     return this.identityQueue;
   }
 
-  async getEntitlementSnapshot(): Promise<JournalCloudEntitlementSnapshot | null> {
-    if (!this.initialize(this.currentUserId)) {
-      return null;
-    }
+  private async subscriptionSnapshot(info: CustomerInfo): Promise<JournalCloudEntitlementSnapshot> {
+    const receipt = toJournalCloudEntitlementSnapshot(info, this.configuration.entitlementIdentifier);
+    if (receipt.active || this.configuration.platform !== 'ios' || !this.readAppStoreProduct) return receipt;
+    const product = await this.readAppStoreProduct();
+    if (!product) return receipt;
+    if (JOURNAL_CLOUD_MONTHLY_PRODUCTS.has(product)) return {...receipt, appStorePeriod: 'monthly'};
+    if (JOURNAL_CLOUD_ANNUAL_PRODUCTS.has(product)) return {...receipt, appStorePeriod: 'annual'};
+    return receipt;
+  }
 
-    const customerInfo = await this.sdk.getCustomerInfo();
-    return toJournalCloudEntitlementSnapshot(
-      customerInfo,
-      this.configuration.entitlementIdentifier,
-    );
+  async getEntitlementSnapshot(owner: string, refresh = false): Promise<JournalCloudEntitlementSnapshot | null> {
+    await this.identityQueue;
+    const session = this.requestedSession;
+    if (session.userId !== owner || this.currentUserId !== owner) return null;
+    const receipt = await this.withStoreSession(session, async () => {
+      if (refresh) await this.sdk.invalidateCustomerInfoCache();
+      return this.subscriptionSnapshot(await this.sdk.getCustomerInfo());
+    });
+    if (receipt.active) this.setPurchaseConflict(owner, false);
+    return receipt;
   }
 
   async getOfferings(): Promise<PurchasesOfferings | null> {
@@ -367,9 +400,10 @@ export class JournalCloudBillingCoordinator {
       throw new Error('The selected Journal Cloud plan is unavailable.');
     }
 
-    const result = await this.withStoreSession(session, () =>
-      this.sdk.purchasePackage(packageItem),
-    );
+    const {result, clientEntitlement} = await this.withStoreSession(session, async () => {
+      const result = await this.sdk.purchasePackage(packageItem);
+      return {result, clientEntitlement: await this.subscriptionSnapshot(result.customerInfo)};
+    });
     const selectedProduct = packageItem.product.identifier;
     if (result.productIdentifier !== selectedProduct) {
       // Play returns the subscription ID on the transaction and the base plan on the entitlement.
@@ -392,10 +426,7 @@ export class JournalCloudBillingCoordinator {
 
     return {
       productIdentifier: selectedProduct,
-      clientEntitlement: toJournalCloudEntitlementSnapshot(
-        result.customerInfo,
-        this.configuration.entitlementIdentifier,
-      ),
+      clientEntitlement,
       // CustomerInfo is useful for immediate UX only. The mobile app must wait
       // for the owner-scoped Supabase projection before enabling cloud access.
       serverConfirmationRequired: true,
@@ -426,12 +457,8 @@ export class JournalCloudBillingCoordinator {
   }
 
   async restorePurchases(): Promise<JournalCloudEntitlementSnapshot> {
-    const customerInfo = await this.withStoreSession(this.requestedSession, () =>
-      this.sdk.restorePurchases(),
-    );
-    return toJournalCloudEntitlementSnapshot(
-      customerInfo,
-      this.configuration.entitlementIdentifier,
+    return this.withStoreSession(this.requestedSession, async () =>
+      this.subscriptionSnapshot(await this.sdk.restorePurchases()),
     );
   }
 }
@@ -462,4 +489,7 @@ export const journalCloudBillingService = new JournalCloudBillingCoordinator(
       DEFAULT_JOURNAL_CLOUD_ENTITLEMENT,
     debugLogging: __DEV__,
   },
+  () => NativeModules.JournalStoreSubscription.currentProduct([
+    ...JOURNAL_CLOUD_MONTHLY_PRODUCTS, ...JOURNAL_CLOUD_ANNUAL_PRODUCTS,
+  ]),
 );

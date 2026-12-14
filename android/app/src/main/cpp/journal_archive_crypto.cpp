@@ -526,12 +526,23 @@ Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativeSubscriber
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativeSubscriberVaultPart(
+    JNIEnv *env, jobject, jstring directory, jstring leaf, jdouble offset, jdouble totalBytes) {
+  try {
+    const auto part = journal_cloud_snapshot::encodeSubscriberPart(readPracticeHex(env, directory, 4096),
+      readPracticeHex(env, leaf, 64), offset, totalBytes);
+    return env->NewStringUTF(part.c_str());
+  } catch (const std::exception &) { return nullptr; }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_app_journal_sifia_archivecrypto_JournalArchiveCryptoModule_nativePracticeVaultFile(
-    JNIEnv *env, jobject, jstring directory, jstring value, jboolean downloading) {
+    JNIEnv *env, jobject, jstring directory, jstring value, jboolean downloading, jboolean subscriber) {
   try {
     const auto dir = readPracticeHex(env, directory, 4096);
+    const size_t limit = subscriber ? journal_cloud_snapshot::subscriberLimit : journal_cloud_snapshot::practiceLimit;
     const auto result = downloading
-      ? journal_cloud_snapshot::stagePracticeDownload(dir, readPracticeHex(env, value, journal_cloud_snapshot::encodedLimit))
+      ? journal_cloud_snapshot::stagePracticeDownload(dir, readPracticeHex(env, value, 4 * ((limit + 2) / 3)), limit)
       : journal_cloud_snapshot::encodePracticeFile(dir, readPracticeHex(env, value, 64));
     return env->NewStringUTF(result.c_str());
   } catch (const std::exception &) { return nullptr; }

@@ -9,7 +9,7 @@ type Destination = 'original' | 'copy';
 type Props = {
   list: () => Promise<Version[]>;
   preview: (id: string, code: string) => Promise<Preview>;
-  restore: (id: string, code: string, destination: Destination) => Promise<{added: boolean}>;
+  restore: (id: string, code: string, destination: Destination) => Promise<{added: boolean; localConflict?: boolean}>;
 };
 
 export default function SessionNoteBackupHistory({list, preview, restore}: Props) {
@@ -46,11 +46,15 @@ export default function SessionNoteBackupHistory({list, preview, restore}: Props
   function add(destination: Destination) {
     if (!selected || !note) return;
     return run(async () => {
-      const {added} = await restore(selected.snapshotId, code, destination);
+      const {added, localConflict} = await restore(selected.snapshotId, code, destination);
       clearSelection();
       setVersions(null);
-      const title = destination === 'copy' ? note.title + ' (recovered copy)' : note.title;
-      setMessage(added ? 'Restored “' + title + '” to your journal.' : '“' + title + '” is already in your journal.');
+      const title = note.title;
+      if (localConflict) {
+        setMessage('The copy on this phone differs from the backup. Journal kept your local changes.');
+      } else {
+        setMessage(added ? 'Restored “' + title + '” to your journal.' : '“' + title + '” is already in your journal.');
+      }
     }, destination === 'original'
       ? 'Couldn’t add this note. If you edited or deleted the original, choose Restore as a separate note.'
       : 'Couldn’t restore the copy. Check your connection and try again.');

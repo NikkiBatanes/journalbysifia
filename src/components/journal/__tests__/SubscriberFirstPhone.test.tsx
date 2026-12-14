@@ -4,6 +4,7 @@ import {act, fireEvent, render} from '@testing-library/react-native';
 import SubscriberFirstPhone from '../SubscriberFirstPhone';
 import {confirmSubscriberEnrollment, recoverSubscriberEnrollment, startSubscriberEnrollment} from '../../../services/journalSubscriberEnrollment';
 
+jest.mock('../SubscriberNoteUpload', () => () => null);
 jest.mock('../../common/ThemedText', () => require('react-native').Text);
 jest.mock('../../../services/journalSubscriberEnrollment', () => ({
   hasConfirmedSubscriberEnrollment: jest.fn(async () => false), startSubscriberEnrollment: jest.fn(),

@@ -82,23 +82,19 @@ const JournalPhotoSourcePicker: React.FC<JournalPhotoSourcePickerProps> = ({
       launchFallbackRef.current = null;
     }
     try {
-      const image = await pickImageFromSource(source, __DEV__
-        ? {maxWidth: 3200, maxHeight: 3200, assetRepresentationMode: 'compatible'}
-        : undefined);
+      const image = await pickImageFromSource(source, {
+        maxWidth: 3200, maxHeight: 3200, assetRepresentationMode: 'compatible',
+      });
       if (image) {
-        if (__DEV__) {
-          let uri: string;
-          try {
-            uri = await retainJournalPhoto(image.uri);
-          } catch (error) {
-            Alert.alert('Photo could not be saved', error instanceof JournalPhotoSaveError
-              ? error.message : 'Journal could not store a protected copy. Keep the original photo and try again.');
-            return;
-          }
-          onImageSelected({...image, uri});
-        } else {
-          onImageSelected(image);
+        let uri: string;
+        try {
+          uri = await retainJournalPhoto(image.uri);
+        } catch (error) {
+          Alert.alert('Photo could not be saved', error instanceof JournalPhotoSaveError
+            ? error.message : 'Journal could not store a protected copy. Keep the original photo and try again.');
+          return;
         }
+        onImageSelected({...image, uri});
       }
     } catch {
       Alert.alert(

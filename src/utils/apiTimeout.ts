@@ -60,6 +60,26 @@ export async function withTimeout<T>(
   });
 }
 
+/** Bound the entire request, including reading its response body, and cancel it on timeout. */
+export async function withAbortableTimeout<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+  config: TimeoutConfig,
+  parent?: AbortSignal,
+): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (parent?.aborted) throw new Error('Request cancelled');
+  parent?.addEventListener('abort', cancel);
+  try {
+    return await withTimeout(request(controller.signal), config);
+  } catch (error) {
+    if (error instanceof TimeoutError) controller.abort();
+    throw error;
+  } finally {
+    parent?.removeEventListener('abort', cancel);
+  }
+}
+
 /**
  * Wraps a promise with timeout and optional retry logic
  * Preserves existing behavior while adding safety net
@@ -109,6 +129,10 @@ export async function withTimeoutAndRetry<T>(
  * These are safe defaults that won't break existing functionality
  */
 export const TIMEOUT_CONFIGS = {
+  JOURNAL_BACKUP_TRANSFER: {
+    timeoutMs: 120000,
+    operationName: 'Journal backup transfer',
+  },
   // AI generation can take time, especially for full playbooks with many action steps
   // TestFlight needs much longer timeout due to real-world network latency
   AI_GENERATION: {

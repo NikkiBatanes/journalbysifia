@@ -15,9 +15,20 @@ export function createJournalMutationCoordinator(): JournalBackupRestoreMutation
 
 export const localJournalMutations = createJournalMutationCoordinator();
 
+const writeListeners = new Set<() => void>();
+
+export function onLocalJournalWrite(listener: () => void) {
+  writeListeners.add(listener);
+  return () => {writeListeners.delete(listener);};
+}
+
 /** Wrap a storage operation for callers outside the local journal queue. */
 export function coordinatedJournalWrite<Args extends unknown[], Result>(
   write: (...args: Args) => Promise<Result>,
 ): (...args: Args) => Promise<Result> {
-  return (...args) => localJournalMutations.runExclusive(() => write(...args));
+  return async (...args) => {
+    const result = await localJournalMutations.runExclusive(() => write(...args));
+    writeListeners.forEach(listener => listener());
+    return result;
+  };
 }

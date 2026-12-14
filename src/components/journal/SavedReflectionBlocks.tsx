@@ -1,3 +1,4 @@
+import {resolveJournalRecording} from '../../storage/journalManagedPhoto';
 import React, {useEffect, useRef, useState} from 'react';
 import {
   Alert,
@@ -101,10 +102,11 @@ const SavedVoiceNote = ({
     try {
       if (!soundRef.current) {
         Sound.setCategory('Playback');
+        const recording = await resolveJournalRecording(block.uri);
         soundRef.current = await new Promise<Sound>((resolve, reject) => {
-          const isBundledAsset = block.uri!.startsWith('bundle://');
+          const isBundledAsset = recording.startsWith('bundle://');
           const sound = new Sound(
-            isBundledAsset ? block.uri!.slice('bundle://'.length) : block.uri!,
+            isBundledAsset ? recording.slice('bundle://'.length) : recording,
             isBundledAsset ? Sound.MAIN_BUNDLE : '',
             error => {
               if (error) {

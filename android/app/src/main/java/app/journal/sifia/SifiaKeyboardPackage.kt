@@ -10,6 +10,7 @@ class SifiaKeyboardPackage : ReactPackage {
     listOf(
       SifiaKeyboardModule(reactContext),
       SifiaVoiceRecorderModule(reactContext),
+      JournalBackupScheduler(reactContext),
     )
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =

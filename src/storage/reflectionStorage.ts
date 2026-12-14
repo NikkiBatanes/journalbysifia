@@ -1,3 +1,4 @@
+import {withOriginalSessionTitle} from '../utils/sessionNoteRestoreTitle';
 import {coordinatedJournalWrite, localJournalMutations} from './journalMutationCoordinator';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Logger } from '../utils/ProductionLogger';
@@ -128,8 +129,7 @@ export const getLocalReflection = async (
   const raw = await AsyncStorage.getItem(getLocalReflectionKey(type, selectedDate, id));
   if (!raw) {return null;}
   const parsed = safeJsonParse<LocalReflectionEntry>(raw, { fallback: null });
-  if (parsed && parsed.deleted) {return null;}
-  return parsed;
+  return parsed && !parsed.deleted ? withOriginalSessionTitle(parsed) : null;
 };
 
 export const isLocalReflectionIndexed = async (id: string, type: string, date: string) =>
@@ -147,7 +147,7 @@ export const getLocalReflections = async (
     if (!raw) {continue;}
     const parsed = safeJsonParse<LocalReflectionEntry>(raw, { fallback: null });
     if (parsed && !parsed.deleted) {
-      entries.push(parsed);
+      entries.push(withOriginalSessionTitle(parsed));
     }
   }
   return entries.sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -215,7 +215,7 @@ export const getAllLocalReflectionsByType = async (
     if (!raw) {continue;}
     const parsed = safeJsonParse<LocalReflectionEntry>(raw, { fallback: null });
     if (parsed && !parsed.deleted) {
-      entries.push(parsed);
+      entries.push(withOriginalSessionTitle(parsed));
     }
   }
   return entries.sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -228,7 +228,7 @@ export const findLocalReflection = async (id: string): Promise<LocalReflectionEn
   const entries = await AsyncStorage.multiGet(keys);
   for (const [, raw] of entries) {
     const entry = safeJsonParse<LocalReflectionEntry>(raw || '', { fallback: null });
-    if (entry?.id === id && !entry.deleted) {return entry;}
+    if (entry?.id === id && !entry.deleted) {return withOriginalSessionTitle(entry);}
   }
   return null;
 };

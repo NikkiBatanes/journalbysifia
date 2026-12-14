@@ -1,14 +1,14 @@
 import React, {useCallback, useState} from 'react';
 import {AppState, StyleSheet, TouchableOpacity} from 'react-native';
 import {useFocusEffect, useNavigation} from '@react-navigation/native';
-import type {BottomTabNavigationProp} from '@react-navigation/bottom-tabs';
-import type {BottomTabParamList} from '../../navigation/types';
+import type {NativeStackNavigationProp} from '@react-navigation/native-stack';
+import type {RootStackParamList} from '../../navigation/types';
 import {localBackupReminderDueAt} from '../../services/localBackupReminder';
 import {Colors} from '../../theme/colors';
 import ThemedText from '../common/ThemedText';
 
 export default function LocalBackupReminder() {
-  const navigation = useNavigation<BottomTabNavigationProp<BottomTabParamList>>();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [due, setDue] = useState(false);
   useFocusEffect(useCallback(() => {
     let request = 0;
@@ -42,7 +42,7 @@ export default function LocalBackupReminder() {
   if (!due) return null;
   return (
     <TouchableOpacity accessibilityRole="button" style={styles.card}
-      onPress={() => navigation.navigate('More', {openLocalBackup: true})}>
+      onPress={() => navigation.navigate('LocalBackup')}>
       <ThemedText weight="semiBold" style={styles.title}>Time for a local backup</ThemedText>
       <ThemedText style={styles.detail}>Save a fresh copy of your journal to Files.</ThemedText>
       <ThemedText weight="semiBold" style={styles.action}>Open local backup</ThemedText>

@@ -38,7 +38,14 @@ function validNotes(notes: unknown, context: 'reflection' | 'session'): boolean 
   });
 }
 
-function guidedHoldReason(key: string, draft: unknown) {
+function unsupportedMedia(block: unknown, mediaReady: boolean) {
+  if (!object(block)) return false;
+  if (block.kind !== 'photo' && block.kind !== 'voice') return !!block.uri;
+  const scheme = block.kind === 'voice' ? 'journal-voice://' : 'journal-photo://';
+  return !mediaReady || (block.uri != null && block.uri !== '' && !(typeof block.uri === 'string' && block.uri.startsWith(scheme)));
+}
+
+function guidedHoldReason(key: string, draft: unknown, mediaReady: boolean) {
   const [, day, pathId] = key.split(':');
   const path = getGuidedReflectionPath(pathId);
   const steps = new Set(path?.steps.map(step => step.id));
@@ -61,7 +68,7 @@ function guidedHoldReason(key: string, draft: unknown) {
       return 'The editor could not verify the saved answers.';
     }
     seen.add(answer.stepId);
-    if (answer.notes.some(note => object(note) && (note.kind === 'photo' || note.kind === 'voice' || note.uri))) {
+    if (answer.notes.some(note => unsupportedMedia(note, mediaReady))) {
       return 'This draft contains media that this backup cannot restore.';
     }
     if (!validNotes(answer.notes, 'reflection')) {return 'The editor could not verify the saved note blocks.';}
@@ -111,7 +118,8 @@ function sessionSummary(key: string, value: unknown) {
 }
 
 export function reviewWritingDraftAdditions(plan: JournalBackupRestorePlan, backup: JournalBackupInventory,
-  device: JournalBackupInventory, groups: Record<ReviewGroup, ReviewItem[]>, readyIds: ReadonlySet<string>) {
+  device: JournalBackupInventory, groups: Record<ReviewGroup, ReviewItem[]>, readyIds: ReadonlySet<string>,
+  readyMediaDrafts: ReadonlySet<string> = new Set()) {
   const sessionParents = new Map(backup.reflectionRecords.filter(entry => entry.type === 'sermon' &&
     readyIds.has(entry.id) && (isLocalEntry(entry) || isEditedOfflineEntry(entry))).map(entry => [entry.id, entry]));
   // The new-note route also resumes the latest incomplete Session Note of the same type and date.
@@ -131,7 +139,7 @@ export function reviewWritingDraftAdditions(plan: JournalBackupRestorePlan, back
         value.reflectionId === '' || key !== sessionNotesDraftKey(value.selectedDate, value.sessionNoteType, value.reflectionId)) {
       return 'The date, note type or saved step could not be verified.';
     }
-    if (value.blocks.some(block => object(block) && (block.kind === 'photo' || block.kind === 'voice' || block.uri))) {
+    if (value.blocks.some(block => unsupportedMedia(block, readyMediaDrafts.has(key)))) {
       return 'This draft contains media that this backup cannot restore.';
     }
     if (!validNotes(value.blocks, 'session')) {return 'The editor could not verify the saved note blocks.';}
@@ -158,7 +166,7 @@ export function reviewWritingDraftAdditions(plan: JournalBackupRestorePlan, back
     ...reviewDrafts(plan, 'authoredDrafts.routines', device.authoredDrafts.routines,
       groups, routineDraftSummary, checkRoutineDrafts(backup, device), 'routine'),
     ...reviewDrafts(plan, 'authoredDrafts.guidedReflections', device.authoredDrafts.guidedReflections,
-      groups, guidedSummary, guidedHoldReason, 'guided reflection'),
+      groups, guidedSummary, (key, value) => guidedHoldReason(key, value, readyMediaDrafts.has(key)), 'guided reflection'),
     ...reviewDrafts(plan, 'authoredDrafts.sessionNotes', device.authoredDrafts.sessionNotes,
       groups, sessionSummary, sessionHoldReason, 'Session Note'),
   ];

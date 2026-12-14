@@ -19,7 +19,7 @@ inline void checkLeaf(const std::string &leaf) {
   const auto dot = leaf.find('.');
   check(dot == 36 && journal_picker::uuid(leaf.substr(0, dot)));
   const auto ext = leaf.substr(dot + 1);
-  check(ext == "jpeg" || ext == "jpg" || ext == "png");
+  check(ext == "jpeg" || ext == "jpg" || ext == "png" || ext == "m4a");
 }
 
 inline void publish(int dir, const std::string &name, const unsigned char *data, size_t size, const char *restoreTemp = nullptr) {
@@ -90,10 +90,7 @@ constexpr char pendingRestorePhoto[] = "restore-photo.pending";
 inline void restorePhoto(int dir, const std::string &leaf, const ClearBytes &key, const ClearBytes &plain) {
   checkLeaf(leaf);
   check(!plain.empty() && plain.size() <= limit);
-  const unsigned char png[] = {137,80,78,71,13,10,26,10};
-  const bool jpeg = leaf.substr(37) != "png";
-  check(jpeg ? plain.size() >= 3 && plain[0] == 255 && plain[1] == 216 && plain[2] == 255
-             : plain.size() >= sizeof(png) && !memcmp(plain.data(), png, sizeof(png)));
+  check(journal_picker::attachmentHeader(leaf.substr(37), plain.data(), plain.size()));
   journal_picker::FileHandle existing(openat(dir, (leaf + ".enc").c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK));
   if (existing.fd >= 0) {
     check(readPhoto(existing.fd, leaf, key) == plain);

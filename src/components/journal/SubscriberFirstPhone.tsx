@@ -1,12 +1,13 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Button, DeviceEventEmitter, TextInput, View} from 'react-native';
+import {useFocusEffect} from '@react-navigation/native';
 import SubscriberNoteUpload from './SubscriberNoteUpload';
 import ThemedText from '../common/ThemedText';
 import {hasConfirmedSubscriberEnrollment, confirmSubscriberEnrollment, recoverSubscriberEnrollment, startSubscriberEnrollment} from '../../services/journalSubscriberEnrollment';
 
 type Setup = Awaited<ReturnType<typeof startSubscriberEnrollment>>;
 
-export default function SubscriberFirstPhone({owner, recoveryOnly = false}: {owner: string; recoveryOnly?: boolean}) {
+export default function SubscriberFirstPhone({owner, recoveryOnly = false, onRecovered, onEnrolled}: {owner: string; recoveryOnly?: boolean; onRecovered?: (code: string) => void; onEnrolled?: () => void}) {
   const [recovering, setRecovering] = useState(recoveryOnly);
   const [setup, setSetup] = useState<Setup | null>(null);
   const [input, setInput] = useState('');
@@ -17,6 +18,12 @@ export default function SubscriberFirstPhone({owner, recoveryOnly = false}: {own
   const running = useRef(false);
   const revision = useRef(0);
 
+  const recoveryVisit = useRef(0);
+  useFocusEffect(useCallback(() => () => {
+    recoveryVisit.current++;
+    setInput('');
+  }, []));
+
   useEffect(() => {
     const current = revision.current;
     hasConfirmedSubscriberEnrollment(owner).then(confirmed => {
@@ -24,14 +31,19 @@ export default function SubscriberFirstPhone({owner, recoveryOnly = false}: {own
     }).catch(() => {});
     const sub = AppState.addEventListener('change', state => {
       setVisible(state === 'active');
-      if (state !== 'active') setInput('');
+      if (state !== 'active') { recoveryVisit.current++; setInput(''); }
     });
     return () => {revision.current++; sub.remove();};
   }, [owner]);
 
+  useEffect(() => {
+    if (registered && visible) onEnrolled?.();
+  }, [registered, visible, onEnrolled]);
+
   async function act() {
     if (running.current) return;
     const current = revision.current;
+    const visit = recoveryVisit.current;
     running.current = true;
     setBusy(true);
     setMessage('');
@@ -41,6 +53,7 @@ export default function SubscriberFirstPhone({owner, recoveryOnly = false}: {own
         if (current === revision.current) {
           setInput('');
           setRegistered(true);
+          if (visit === recoveryVisit.current && AppState.currentState === 'active') onRecovered?.(input);
           DeviceEventEmitter.emit('journalSubscriberVaultRecovered', owner);
         }
       } else if (setup) {
@@ -68,10 +81,11 @@ export default function SubscriberFirstPhone({owner, recoveryOnly = false}: {own
   if (!visible) return null;
   if (registered) return <View>
     <ThemedText>{recovering ? 'This phone can now open your cloud backups.' : 'This phone completed Journal Cloud setup.'}</ThemedText>
-    {!recoveryOnly && <SubscriberNoteUpload owner={owner} />}
+    {!recoveryOnly && <SubscriberNoteUpload key={owner} owner={owner} />}
   </View>;
   return <View>
     <ThemedText weight="semiBold">{recovering ? 'Recover your Journal Vault' : 'Set up your first phone'}</ThemedText>
+    {!recovering && <ThemedText>Set up this phone and save your recovery code. Then you can turn on automatic backup.</ThemedText>}
     {recovering && <ThemedText>Enter the recovery code you saved when you first set up Journal Cloud.</ThemedText>}
     {(setup || recovering) && <>
       {setup?.code ? <>

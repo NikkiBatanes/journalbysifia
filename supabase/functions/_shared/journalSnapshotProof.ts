@@ -122,21 +122,24 @@ export async function subscriberHistoryRequest(owner: string, audience: string, 
       p_owner: owner, p_fingerprint: await candidateFingerprint(publicKeyHex),
     }};
   }
-  if (action === 'download' && Object.keys(request).length === 5) {
+  if ((action === 'download' || action === 'delete') && Object.keys(request).length === 5) {
     const snapshot = request.snapshotId;
     if (typeof snapshot !== 'string' || !uuid.test(snapshot) || typeof challengeId !== 'string' ||
         !uuid.test(challengeId) || typeof signatureHex !== 'string') throw new Error('Invalid download proof');
-    const message = JSON.stringify(['journal-cloud/subscriber-download/v1', audience, owner, challengeId, snapshot]);
+    const message = JSON.stringify([`journal-cloud/subscriber-${action}/v1`, audience, owner, challengeId, snapshot]);
     const fingerprint = await verifyDeviceMessage({publicKeyHex, signatureHex}, message);
-    return {rpc: 'journal_cloud_authorize_subscriber_download', params: {
+    return {rpc: action === 'delete' ? 'journal_cloud_begin_subscriber_removal' : 'journal_cloud_authorize_subscriber_download', params: {
       p_owner: owner, p_fingerprint: '\\x' + fingerprint, p_challenge: challengeId, p_snapshot: snapshot,
     }};
   }
-  if (action !== 'list' || Object.keys(request).length !== 4 || typeof challengeId !== 'string' ||
+  const before = request.beforeSnapshot;
+  if (before !== undefined && (typeof before !== 'string' || !uuid.test(before))) throw new Error('Invalid history cursor');
+  if (action !== 'list' || Object.keys(request).length !== (before === undefined ? 4 : 5) || typeof challengeId !== 'string' ||
       !uuid.test(challengeId) || typeof signatureHex !== 'string') throw new Error('Invalid history proof');
   const message = JSON.stringify(['journal-cloud/subscriber-history/v1', audience, owner, challengeId]);
   const fingerprint = await verifyDeviceMessage({publicKeyHex, signatureHex}, message);
-  return {rpc: 'journal_cloud_list_subscriber_backups', params: {
+  return {rpc: before === undefined ? 'journal_cloud_list_subscriber_backups' : 'journal_cloud_page_subscriber_backups', params: {
+    ...(before === undefined ? {} : {p_before: before}),
     p_owner: owner, p_fingerprint: '\\x' + fingerprint, p_challenge: challengeId,
   }};
 }

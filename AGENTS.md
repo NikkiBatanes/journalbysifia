@@ -3,7 +3,7 @@
 ## Shared records, backup, and cloud
 
 - User rule: all SQL execution is manual in Supabase, including read-only audits, migrations, validation, and staging SQL tests. Prepare/review SQL files and explain their order; do not run SQL through a CLI, API, database connection, browser SQL editor, or automated test. Review results the user supplies. Non-SQL local code/tests remain authorized.
-- Budget constraint: do not require or create paid cloud staging. An isolated local Supabase environment with Studio is the preferred no-additional-hosting-cost option; manual SQL control still applies. Docker availability was verified, but no local test environment has been started or initialized.
+- Budget constraint: do not require or create paid cloud staging. An isolated local Supabase environment with Studio is the preferred no-additional-hosting-cost option; manual SQL control still applies. Journal Recovery Studio runs on the test Mac at 127.0.0.1:55323. Its entitlement, vault registration and two-iPhone-simulator subscriber restore checks passed, including reopening the recovered note and photo.
 - Product decisions and delivery gates: [Shared Journal implementation plan](docs/shared-journal-inventory-and-implementation-plan.md).
 - Continue with the next in-scope task automatically after a successful check. Pause when a blocker, manual SQL step, user-only decision, or approval actually requires the user.
 - At every phase/increment handoff, state what finished, verification and progress, checkpoint status, and any action the user must take before the next step. Say explicitly when no user action is required; distinguish prerequisites for live backend work from code work that can continue.

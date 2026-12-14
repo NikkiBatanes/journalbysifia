@@ -70,6 +70,7 @@ export type JournalArchiveCryptoMediaPackagingEvidence = {
 
 export interface Spec extends TurboModule {
   isLocalBackupEnabled(): boolean;
+  photoPickerBaseUri(): string;
   restoreManagedPhotos(token: string, deviceKey: string, sources: string): Promise<boolean>;
   accessManagedPhoto(reference: string, deviceKey: string, importing: boolean): Promise<string>;
   saveLocalSnapshot(recoveryCode: string, manifest: string, sources: string): Promise<string>;
@@ -105,11 +106,15 @@ export interface Spec extends TurboModule {
   subscriberDeviceProof(ownerId: string, audience: string, challengeId: string, vaultId: string,
     commitment: string): Promise<{publicKeyHex: string; signatureDer: string}>;
   stageSubscriberDownload(ciphertext: string): Promise<string>;
+  encodeSubscriberVaultPart(fileName: string, offset: number, totalBytes: number): Promise<string>;
   encodeSubscriberVaultFile(fileName: string): Promise<string>;
   subscriberUploadProof(ownerId: string, audience: string, challengeId: string, snapshotId: string, ciphertext: string): Promise<{
     publicKeyHex: string; digest: string; signatureDer: string;
   }>;
   subscriberDownloadProof(ownerId: string, audience: string, challengeId: string, snapshotId: string): Promise<{
+    publicKeyHex: string; signatureDer: string;
+  }>;
+  subscriberDeleteProof(ownerId: string, audience: string, challengeId: string, snapshotId: string): Promise<{
     publicKeyHex: string; signatureDer: string;
   }>;
   subscriberHistoryProof(ownerId: string, audience: string, challengeId: string): Promise<{
@@ -122,6 +127,7 @@ export interface Spec extends TurboModule {
   practiceRecoveryVerifier(ownerId: string, vaultId: string, code: string): Promise<string>;
   practiceRecoverySignature(ownerId: string, vaultId: string, code: string, message: string): Promise<string>;
   practiceVaultSnapshot(ownerId: string, vaultId: string, code: string, wrapped: string, snapshotId: string, encoded: string, creating: boolean): Promise<string>;
+  wrapSubscriberVaultForDevice(ownerId: string, vaultId: string, code: string, wrapped: string): Promise<string>;
   wrapPracticeVaultForDevice(ownerId: string, vaultId: string, code: string, wrapped: string): Promise<string>;
   practiceAccountVaultRecovery(ownerId: string, vaultId: string, code: string, wrapped: string, creating: boolean): Promise<string>;
   openPracticeVaultEntry(vaultId: string, secret: string, wrapped: string, entry: string, importing: boolean): Promise<string>;

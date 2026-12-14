@@ -3,10 +3,14 @@ import {AppState, DeviceEventEmitter} from 'react-native';
 import {useFocusEffect} from '@react-navigation/native';
 import {readJournalCloudBackupAccess, readSubscriberStorageUsage} from '../services/journalCloudEntitlementService';
 
+import {journalCloudPlanTitle, useJournalCloudStoreReceipt} from './useJournalCloudStoreReceipt';
+
 type VerifiedAccess = Awaited<ReturnType<typeof readJournalCloudBackupAccess>>;
 type Access = VerifiedAccess | 'checking' | 'unavailable';
 
-export function useJournalCloudAccess(owner: string | null) {
+const activationCheckDelays = [3000, 10000, 20000];
+
+export function useJournalCloudAccess(owner: string | null, hasPendingStorePlan = false) {
   const [result, setResult] = useState<{owner: string; access: Access} | null>(null);
   const revision = useRef(0);
 
@@ -46,6 +50,31 @@ export function useJournalCloudAccess(owner: string | null) {
   };
 
   const access: Access = !owner ? 'inactive' : result?.owner === owner ? result.access : 'checking';
+  const waitingForActivation = hasPendingStorePlan && access !== 'active' && access !== 'checking';
+
+  useFocusEffect(useCallback(() => {
+    if (!owner || !waitingForActivation) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    function schedule(account: string, attempt: number) {
+      timer = setTimeout(async () => {
+        if (AppState.currentState === 'active') {
+          const before = revision.current;
+          const status = await readJournalCloudBackupAccess(account).catch(() => null);
+          // A manual restore, account change or newer access read takes precedence.
+          if (!cancelled && revision.current === before && AppState.currentState === 'active' && status === 'active') {
+            revision.current++;
+            setResult({owner: account, access: status});
+            return;
+          }
+        }
+        if (!cancelled && attempt + 1 < activationCheckDelays.length) schedule(account, attempt + 1);
+      }, activationCheckDelays[attempt]);
+    }
+    schedule(owner, 0);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [owner, waitingForActivation]));
+
   return {access, refresh, acceptRestore};
 }
 
@@ -75,28 +104,38 @@ export function useSubscriberStorageLabel(activeOwner: string | null) {
         if (request === revision) setStorage(null);
       }
     }
-    const subscription = DeviceEventEmitter.addListener('journalSubscriberBackupStored', (owner: string) => {
+    const changed = (owner: string) => {
       if (owner === activeOwner) void refresh(owner);
-    });
+    };
+    const subscription = DeviceEventEmitter.addListener('journalSubscriberBackupStored', changed);
+    const deletion = DeviceEventEmitter.addListener('journalSubscriberBackupDeleted', changed);
     void refresh(activeOwner);
-    return () => { revision++; subscription.remove(); };
+    return () => { revision++; subscription.remove(); deletion.remove(); };
   }, [activeOwner]));
   return storage && storage.owner === activeOwner ? storage.label : null;
 }
 
-export function useJournalCloudAccountRow(owner: string | null) {
+export function useJournalCloudAccountRow(owner: string | null, storeOwner = owner) {
+  const {storeReceipt, storeCheck} = useJournalCloudStoreReceipt(storeOwner);
   const {access} = useJournalCloudAccess(owner);
   const label = useSubscriberStorageLabel(access === 'active' ? owner : null);
-  switch (access) {
-    case 'active':
-      return {title: 'Journal Cloud Active', subtitle: label ?? 'Manage your cloud backups'};
-    case 'recovery_only':
-      return {title: 'Recover cloud backups', subtitle: 'Restore backups during your 90-day recovery period'};
-    case 'checking':
-      return {title: 'Journal Cloud', subtitle: 'Checking your subscription…'};
-    case 'unavailable':
-      return {title: 'Journal Cloud', subtitle: 'Open to check your subscription again'};
-    case 'inactive':
-      return {title: 'Get Journal Cloud', subtitle: 'Optional cloud backup, recovery and device sync'};
+  const subtitles: Record<Access, string | undefined> = {
+    active: label ?? 'Manage your cloud backups',
+    recovery_only: 'Restore backups during your 90-day recovery period',
+    checking: 'Checking your subscription…',
+    unavailable: 'Open to check your subscription again',
+    inactive: undefined,
+  };
+  if (storeReceipt?.active) {
+    const title = journalCloudPlanTitle(storeReceipt);
+    if (access === 'active' || access === 'recovery_only') return {title, subtitle: subtitles[access]};
+    return {title, subtitle: storeReceipt.sandboxStore ? 'Subscription active' : 'Verifying cloud backup access…'};
   }
+  if (storeReceipt?.appStorePeriod && access === 'inactive') {
+    return {title: journalCloudPlanTitle(storeReceipt), subtitle: 'Check backup access for this account'};
+  }
+  if (storeOwner && access === 'inactive' && storeCheck !== 'ready') {
+    return {title: 'Journal Cloud', subtitle: subtitles[storeCheck === 'checking' ? 'checking' : 'unavailable']};
+  }
+  return {title: 'Journal Cloud', subtitle: subtitles[access]};
 }

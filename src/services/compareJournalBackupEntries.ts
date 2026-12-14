@@ -1,5 +1,7 @@
+import {withOriginalSessionTitle} from '../utils/sessionNoteRestoreTitle';
+import type {JournalBackupInventory} from './journalBackupInventory';
 import type {JournalBackupArchiveManifestV1} from './journalBackupArchiveContract';
-import {backupBlockCollections, validateArchivePhotoBlocks} from './journalBackupPhotoBlocks';
+import {backupBlockCollections, inventoryMediaRecords, isArchivedAttachment, validateArchivePhotoBlocks} from './journalBackupPhotoBlocks';
 import {planJournalBackupRestore} from './journalBackupRestorePlan';
 
 const sections = ['journalRecords', 'reflectionRecords', 'prayerRecords'] as const;
@@ -22,6 +24,17 @@ export function isEditedOfflineEntry(entry: {sync_status?: unknown; version?: un
   server_id?: unknown; user_id?: unknown; linked_account_id?: unknown}) {
   return entry.sync_status === 'pending' && typeof entry.version === 'number' && Number.isSafeInteger(entry.version) &&
     entry.version >= 2 && !entry.deleted && entry.server_id == null && entry.user_id == null && entry.linked_account_id == null;
+}
+
+export function journalBackupIdentityCounts(inventory: JournalBackupInventory) {
+  const counts = new Map<string, number>();
+  for (const record of [...inventory.journalRecords, ...inventory.prayerRecords, ...inventory.reflectionRecords,
+    ...inventory.reviews, ...inventory.routineStates, ...inventory.bibleStudySessions]) {
+    const ids = new Set([record.id.toLowerCase()]);
+    if ('server_id' in record && typeof record.server_id === 'string') ids.add(record.server_id.toLowerCase());
+    ids.forEach(id => counts.set(id, (counts.get(id) ?? 0) + 1));
+  }
+  return counts;
 }
 
 export function sortedRecordJson(record: unknown) {
@@ -59,7 +72,8 @@ function summarize({entry, section}: LocatedEntry): EntrySummary {
     excerpt = label.length > 100 ? label.slice(0, 99) + '…' : label;
   }
   const photos = backupBlockCollections(entry).flatMap(group => group.blocks).filter(block => block.kind === 'photo' && block.uri).length;
-  const kind = {journalRecords: 'Journal entry', reflectionRecords: 'Reflection', prayerRecords: 'Prayer'}[section];
+  const kind = section === 'reflectionRecords' && 'type' in entry && entry.type === 'sermon' ? 'Session Note' :
+    {journalRecords: 'Journal entry', reflectionRecords: 'Reflection', prayerRecords: 'Prayer'}[section];
   return {kind, date: entry.selected_date, title, excerpt, deleted: !!entry.deleted, photos};
 }
 
@@ -68,14 +82,14 @@ function indexEntries(manifest: JournalBackupArchiveManifestV1) {
     throw new Error('Invalid entry locations');
   }
   const {inventory} = manifest.backup;
-  validateArchivePhotoBlocks([...inventory.journalRecords, ...inventory.reflectionRecords,
-    ...inventory.prayerRecords], manifest.assets);
+  validateArchivePhotoBlocks(inventoryMediaRecords(inventory), manifest.assets);
   const photos = new Map(manifest.assets.map(photo => [photo.path, photo]));
   const byId = new Map<string, LocatedEntry>();
   const byKey = new Map<string, LocatedEntry>();
   for (const section of sections) {
     const locations = new Map(inventory.recordLocations[section].map(location => [location.id, location.key]));
-    for (const entry of inventory[section]) {
+    const entries = section === 'reflectionRecords' ? inventory.reflectionRecords.map(withOriginalSessionTitle) : inventory[section];
+    for (const entry of entries) {
       const key = locations.get(entry.id)!;
       const record = {entry, key, section};
       byId.set(entry.id, record);
@@ -89,14 +103,14 @@ function indexEntries(manifest: JournalBackupArchiveManifestV1) {
   }
   function photoList(entry: Entry) {
     return backupBlockCollections(entry).flatMap(group => group.blocks.flatMap(block =>
-      block.kind === 'photo' && block.uri ? [photoIdentity(block.uri)] : []));
+      isArchivedAttachment(block) && block.uri ? [photoIdentity(block.uri)] : []));
   }
   function normalizedEntry(entry: Entry, includePhotoIdentity: boolean) {
     let normalized = isEditedOfflineEntry(entry) ? {...entry, sync_status: 'local' as const} : entry;
     for (const group of backupBlockCollections(entry)) {
-      if (!group.blocks.some(block => block.kind === 'photo' && block.uri)) {continue;}
+      if (!group.blocks.some(block => isArchivedAttachment(block) && block.uri)) {continue;}
       normalized = group.replace(normalized, group.blocks.map(block =>
-        block.kind === 'photo' && block.uri ? {...block, uri: includePhotoIdentity ? JSON.stringify(photoIdentity(block.uri)) : ''} : block));
+        isArchivedAttachment(block) && block.uri ? {...block, uri: includePhotoIdentity ? JSON.stringify(photoIdentity(block.uri)) : ''} : block));
     }
     return normalized;
   }

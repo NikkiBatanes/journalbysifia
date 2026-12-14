@@ -27,6 +27,7 @@ import {
 import {
   NavigationContainer,
   NavigationContainerRef,
+  StackActions,
   DarkTheme,
 } from '@react-navigation/native';
 
@@ -249,7 +250,7 @@ function AppWithAuth({
   }, [bootstrapping, user?.id]);
 
   useEffect(() => {
-    if (ENV.JOURNAL_CLOUD_PRODUCTION_RESTORE && appState === 'active' &&
+    if ((ENV.JOURNAL_CLOUD_PRODUCTION_RESTORE || ENV.JOURNAL_CLOUD_PRODUCTION_PURCHASE) && appState === 'active' &&
         !bootstrapping && isAuthenticated && user?.email_confirmed_at && user.id) {
       return watchPendingSubscriberUpload(user.id);
     }
@@ -437,20 +438,21 @@ function AppWithAuth({
       const currentRoute = navigation.getCurrentRoute()?.name;
 
       try {
-        // Journal by siFia: once the local first-launch flag is set,
-        // post-auth always lands on MainTabs. Legacy post_auth_redirect
-        // targets (UserInput, OnboardingPersonalization, ...) belong to
-        // siFia flows and are dropped here.
+        // Completing account sign-in dismisses Auth and reveals the screen that opened it.
         const journalOnboardedNow = await isJournalOnboardingComplete();
         if (journalOnboardedNow) {
           try {
             await AsyncStorage.removeItem('post_auth_redirect');
           } catch {}
-          if (
-            !cancelled &&
-            currentRoute &&
-            JOURNAL_POST_AUTH_EXIT_ROUTES.has(currentRoute)
-          ) {
+          if (cancelled) return;
+          const root = navigation.getRootState();
+          if (root.routes[root.index]?.name === 'Auth' &&
+              root.routes[root.index - 1]?.name === 'JournalCloud') {
+            navigation.dispatch({ ...StackActions.pop(1), target: root.key });
+            return;
+          }
+          const visibleRoute = navigation.getCurrentRoute()?.name;
+          if (visibleRoute && JOURNAL_POST_AUTH_EXIT_ROUTES.has(visibleRoute)) {
             lastHandledLoginRedirectRef.current = `${user.id}:MainTabs`;
             navigation.reset({
               index: 0,

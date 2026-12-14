@@ -26,6 +26,7 @@ import ThemedText from '../components/common/ThemedText';
 
 interface Props {
   navigation: any;
+  route?: {params?: {fromJournalCloud?: boolean}};
 }
 
 // Removed unused SocialButtonProps interface
@@ -51,7 +52,8 @@ const SocialButton: React.FC<SocialButtonProps> = ({
 );
 */
 
-const RegisterScreen: React.FC<Props> = ({ navigation }) => {
+const RegisterScreen: React.FC<Props> = ({ navigation, route }) => {
+  const fromJournalCloud = route?.params?.fromJournalCloud === true;
   const { signInWithGoogle, signInWithApple, loading, user } = useAuth();
   const insets = useSafeAreaInsets();
   const win = Dimensions.get('window');
@@ -298,7 +300,12 @@ const RegisterScreen: React.FC<Props> = ({ navigation }) => {
 
         {/* Title */}
         <View style={dynamicStyles.titleContainer}>
-          <ThemedText weight="bold" style={dynamicStyles.title}>Create an Account</ThemedText>
+          <ThemedText weight="bold" style={dynamicStyles.title}>
+            {fromJournalCloud ? 'Connect to Journal Cloud' : 'Create an Account'}
+          </ThemedText>
+          {fromJournalCloud && (
+            <ThemedText style={styles.loginText}>Use your siFia account to find your backups on a new phone.</ThemedText>
+          )}
 
           {/* Inline Error Message */}
           {error ? (
@@ -355,9 +362,9 @@ const RegisterScreen: React.FC<Props> = ({ navigation }) => {
 
         {/* Login Link */}
         <View style={dynamicStyles.loginContainer}>
-          <ThemedText style={styles.loginText}>Already a member? </ThemedText>
+          <ThemedText style={styles.loginText}>Already have a siFia account? </ThemedText>
           <TouchableOpacity onPress={handleSignIn}>
-            <ThemedText weight="semiBold" style={styles.loginLink}>Login</ThemedText>
+            <ThemedText weight="semiBold" style={styles.loginLink}>Sign in</ThemedText>
           </TouchableOpacity>
         </View>
 

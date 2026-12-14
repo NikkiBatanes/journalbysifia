@@ -75,7 +75,15 @@ export const readSpikeEncryptionKey = async (): Promise<string | null> => {
   return null;
 };
 
-export const getOrCreateSpikeEncryptionKey = async (): Promise<string> => {
+let pendingKey: Promise<string> | undefined;
+
+export function getOrCreateSpikeEncryptionKey(): Promise<string> {
+  // Backup and restore share this device key and can open their stores together.
+  pendingKey ??= loadOrCreateKey().finally(() => { pendingKey = undefined; });
+  return pendingKey;
+}
+
+async function loadOrCreateKey(): Promise<string> {
   const existing = await readSpikeEncryptionKey();
   if (existing !== null) {
     return existing;
@@ -97,7 +105,7 @@ export const getOrCreateSpikeEncryptionKey = async (): Promise<string> => {
   }
 
   return key;
-};
+}
 
 const readSingleText = (
   rows: Array<Record<string, unknown>>,

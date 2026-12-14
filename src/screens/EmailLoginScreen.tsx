@@ -29,10 +29,12 @@ const JC6_ANIMATION = require('../../assets/animations/JC 6.json');
 
 interface Props {
   navigation: any;
+  route?: { params?: { confirmationEmail?: string } };
 }
 
-const EmailLoginScreen: React.FC<Props> = ({ navigation }) => {
-  const [email, setEmail] = useState('');
+const EmailLoginScreen: React.FC<Props> = ({ navigation, route }) => {
+  const confirmationEmail = route?.params?.confirmationEmail;
+  const [email, setEmail] = useState(confirmationEmail ?? '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string>('');
@@ -218,7 +220,9 @@ const EmailLoginScreen: React.FC<Props> = ({ navigation }) => {
           {/* Title */}
           <View style={dynamicStyles.titleContainer}>
             <ThemedText weight="bold" style={dynamicStyles.title}>Login</ThemedText>
-            <ThemedText style={dynamicStyles.subtitle}>Welcome back to siFia</ThemedText>
+            <ThemedText style={dynamicStyles.subtitle}>
+              {confirmationEmail ? 'Check your inbox to confirm your email, then sign in.' : 'Welcome back to siFia'}
+            </ThemedText>
           </View>
 
           {/* Form */}

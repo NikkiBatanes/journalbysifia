@@ -27,6 +27,9 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
       Thread(runnable, "journal-archive-crypto").apply { isDaemon = true }
     }
 
+  override fun photoPickerBaseUri(): String =
+    android.net.Uri.fromFile(reactApplicationContext.cacheDir).toString().trimEnd('/') + "/rn_image_picker_lib_temp_"
+
   override fun isLocalBackupEnabled(): Boolean =
     app.journal.sifia.BuildConfig.DEBUG || app.journal.sifia.BuildConfig.LOCAL_BACKUP_PREVIEW
 
@@ -131,7 +134,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
   override fun readLocalRestoreFrame(token: String, discard: Boolean, promise: Promise) {
     cryptoExecutor.execute {
       try {
-        check(isLocalBackupEnabled())
+        check(discard || isLocalBackupEnabled())
         promise.resolve(requireNotNull(nativeReadLocalRestoreFrame(token, discard)))
       } catch (_: Exception) {
         promise.reject("RESTORE_FRAME_FAILED", "Reopen the test backup.")
@@ -148,7 +151,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
   private external fun nativeVaultSnapshot(directory: String, base: String, owner: String, vault: String,
     code: String, wrapped: String, snapshot: String, manifest: ByteArray?, sourcesOrName: String, prepareImport: Boolean): ByteArray?
 
-  private external fun nativePracticeVaultFile(directory: String, value: String, downloading: Boolean): String?
+  private external fun nativePracticeVaultFile(directory: String, value: String, downloading: Boolean, subscriber: Boolean): String?
 
   override fun encodePracticeVaultFile(fileName: String, promise: Promise) = practiceVaultFile(fileName, false, promise)
   override fun stagePracticeVaultDownload(ciphertext: String, promise: Promise) = practiceVaultFile(ciphertext, true, promise)
@@ -157,7 +160,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
     cryptoExecutor.execute {
       try {
         check(app.journal.sifia.BuildConfig.DEBUG)
-        promise.resolve(requireNotNull(nativePracticeVaultFile(reactApplicationContext.cacheDir.absolutePath, value, downloading)))
+        promise.resolve(requireNotNull(nativePracticeVaultFile(reactApplicationContext.cacheDir.absolutePath, value, downloading, false)))
       } catch (_: Exception) {
         promise.reject("VAULT_TRANSFER_FAILED", "Could not transfer this backup within the 2 MiB practice limit.")
       }
@@ -243,7 +246,6 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
   override fun restoreManagedPhotos(token: String, deviceKey: String, sources: String, promise: Promise) {
     cryptoExecutor.execute {
       try {
-        check(isLocalBackupEnabled())
         check(nativeRestoreManagedPhotos(managedPhotoVault().absolutePath, token, deviceKey, sources))
         promise.resolve(true)
       } catch (_: Exception) {
@@ -259,7 +261,7 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
     cryptoExecutor.execute {
       try {
         val cache = reactApplicationContext.cacheDir
-        val pickerBase = android.net.Uri.fromFile(cache).toString().trimEnd('/') + "/rn_image_picker_lib_temp_"
+        val pickerBase = photoPickerBaseUri()
         val scheme = "journal-photo://"
         val prefix = if (importing) pickerBase else scheme
         require(reference.startsWith(prefix) && reference.length < 4096)
@@ -377,15 +379,19 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
 
   private external fun nativeWrapPracticeVaultForDevice(ownerId: String, vaultId: String, code: String, wrapped: String): String?
 
-  override fun wrapPracticeVaultForDevice(ownerId: String, vaultId: String, code: String, wrapped: String, promise: Promise) {
+  override fun wrapSubscriberVaultForDevice(ownerId: String, vaultId: String, code: String, wrapped: String, promise: Promise) {
     cryptoExecutor.execute {
       try {
-        check(app.journal.sifia.BuildConfig.DEBUG)
         promise.resolve(requireNotNull(nativeWrapPracticeVaultForDevice(ownerId, vaultId, code, wrapped)))
       } catch (_: Exception) {
-        promise.reject("VAULT_RECOVERY_FAILED", "The recovery code or practice vault details did not match.")
+        promise.reject("VAULT_RECOVERY_FAILED", "The recovery code or vault details did not match.")
       }
     }
+  }
+
+  override fun wrapPracticeVaultForDevice(ownerId: String, vaultId: String, code: String, wrapped: String, promise: Promise) {
+    if (app.journal.sifia.BuildConfig.DEBUG) wrapSubscriberVaultForDevice(ownerId, vaultId, code, wrapped, promise)
+    else promise.reject("PRACTICE_DISABLED", "Development build required.")
   }
 
   private external fun nativePracticeAccountVaultRecovery(ownerId: String, vaultId: String, code: String, wrapped: String, creating: Boolean): String?
@@ -504,10 +510,20 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  private external fun nativeSubscriberVaultPart(directory: String, leaf: String, offset: Double, totalBytes: Double): String?
+
+  override fun encodeSubscriberVaultPart(fileName: String, offset: Double, totalBytes: Double, promise: Promise) {
+    cryptoExecutor.execute {
+      try {
+        promise.resolve(requireNotNull(nativeSubscriberVaultPart(reactApplicationContext.cacheDir.absolutePath, fileName, offset, totalBytes)))
+      } catch (_: Exception) { promise.reject("VAULT_EXPORT_FAILED", "Could not read this backup part.") }
+    }
+  }
+
   override fun encodeSubscriberVaultFile(fileName: String, promise: Promise) {
     cryptoExecutor.execute {
       try {
-        promise.resolve(requireNotNull(nativePracticeVaultFile(reactApplicationContext.cacheDir.absolutePath, fileName, false)))
+        promise.resolve(requireNotNull(nativePracticeVaultFile(reactApplicationContext.cacheDir.absolutePath, fileName, false, false)))
       } catch (_: Exception) { promise.reject("VAULT_EXPORT_FAILED", "Could not read this backup within the 2 MiB limit.") }
     }
   }
@@ -517,9 +533,9 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
       try {
         require(listOf(ownerId, challengeId, snapshotId).all { java.util.UUID.fromString(it).toString() == it })
         require(audience.matches(Regex("[a-z0-9-]{1,100}")))
-        require(ciphertext.length <= 4 * ((2097152 + 2) / 3))
+        require(ciphertext.length <= 4 * ((12582912 + 2) / 3))
         val bytes = android.util.Base64.decode(ciphertext, android.util.Base64.NO_WRAP)
-        require(bytes.size in 1..2097152)
+        require(bytes.size in 1..12582912)
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         val message = """["journal-cloud/subscriber-upload/v1","$audience","$ownerId","$challengeId","$snapshotId",${bytes.size},"$digest"]"""
         deviceProof("app.journal.sifia.cloud.device.v1.$ownerId", false, bytes, message, promise)
@@ -530,17 +546,25 @@ class JournalArchiveCryptoModule(reactContext: ReactApplicationContext) :
   override fun stageSubscriberDownload(ciphertext: String, promise: Promise) {
     cryptoExecutor.execute {
       try {
-        promise.resolve(requireNotNull(nativePracticeVaultFile(reactApplicationContext.cacheDir.absolutePath, ciphertext, true)))
+        promise.resolve(requireNotNull(nativePracticeVaultFile(reactApplicationContext.cacheDir.absolutePath, ciphertext, true, true)))
       } catch (_: Exception) { promise.reject("VAULT_DOWNLOAD_FAILED", "Could not stage the downloaded backup.") }
     }
   }
 
   override fun subscriberDownloadProof(ownerId: String, audience: String, challengeId: String, snapshotId: String, promise: Promise) {
+    subscriberVersionProof("download", ownerId, audience, challengeId, snapshotId, promise)
+  }
+
+  override fun subscriberDeleteProof(ownerId: String, audience: String, challengeId: String, snapshotId: String, promise: Promise) {
+    subscriberVersionProof("delete", ownerId, audience, challengeId, snapshotId, promise)
+  }
+
+  private fun subscriberVersionProof(action: String, ownerId: String, audience: String, challengeId: String, snapshotId: String, promise: Promise) {
     cryptoExecutor.execute {
       try {
         require(listOf(ownerId, challengeId, snapshotId).all { java.util.UUID.fromString(it).toString() == it })
         require(audience.matches(Regex("[a-z0-9-]{1,100}")))
-        val message = """["journal-cloud/subscriber-download/v1","$audience","$ownerId","$challengeId","$snapshotId"]"""
+        val message = """["journal-cloud/subscriber-$action/v1","$audience","$ownerId","$challengeId","$snapshotId"]"""
         deviceProof("app.journal.sifia.cloud.device.v1.$ownerId", false, byteArrayOf(), message, promise)
       } catch (_: Exception) { promise.reject("PROOF_KEY", "Could not authorize the selected backup.") }
     }

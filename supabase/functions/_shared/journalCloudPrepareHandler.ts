@@ -1,7 +1,9 @@
+import {subscriberTransferPart, subscriberBackupLimit as subscriberLimit, subscriberNetworkPartBytes as transferPart} from './journalSubscriberTransferPart.ts';
 import { candidateFingerprint, subscriberHistoryRequest, firstDeviceRegistration, replacementDeviceParams, verifySnapshotProof, verifyPracticeDownload, verifyPracticeEnrollment, verifyPracticeRecovery, isPracticeRecoveryWrapper } from './journalSnapshotProof.ts';
 
 type ServerConfig = { url: string; anonKey: string; serviceRoleKey: string; audience: string };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const tusPath = '/storage/v1/upload/resumable';
 const proofLimit = 4096;
 const practiceLimit = 16384; // Existing JSON clients
 const binaryFileLimit = 2 * 1024 * 1024;
@@ -38,7 +40,7 @@ async function boundedBody(request: Request | Response, maxBytes: number) {
 // a fresh signed retry succeeds only if the bytes already stored match.
 async function storeVerifiedFile(config: ServerConfig, send: typeof fetch,
   proof: Awaited<ReturnType<typeof verifySnapshotProof>>, bytes: Uint8Array, subscriber: boolean) {
-  const { ownerId: owner, snapshotId: snapshot, manifestSha256: digest } = proof;
+  const { ownerId: owner, snapshotId: snapshot } = proof;
   const bucket = subscriber ? 'journal-cloud-backups' : 'journal-cloud-signed-practice';
   const path = bucket + '/' + owner + '/' + snapshot + '.bin';
   const headers = { apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey };
@@ -51,10 +53,17 @@ async function storeVerifiedFile(config: ServerConfig, send: typeof fetch,
   if (stored.length !== bytes.length || stored.some((byte, i) => byte !== bytes[i])) {
     return reply(409, { error: 'Stored backup file differs' });
   }
+  return confirmStoredFile(config, send, proof, stored.length, subscriber);
+}
+
+async function confirmStoredFile(config: ServerConfig, send: typeof fetch,
+  proof: Awaited<ReturnType<typeof verifySnapshotProof>>, size: number, subscriber: boolean) {
+  const {ownerId: owner, snapshotId: snapshot, manifestSha256: digest} = proof;
+  const headers = {apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey};
   const rpc = subscriber ? 'journal_cloud_confirm_subscriber_upload' : 'journal_cloud_confirm_practice_upload';
   const confirmation = await send(new URL('/rest/v1/rpc/' + rpc, config.url), {
     method: 'POST', redirect: 'error', headers: {...headers, 'Content-Type': 'application/json'},
-    body: JSON.stringify({p_owner: owner, p_snapshot: snapshot, p_verified_bytes: stored.length, p_verified_sha256: '\\x' + digest,
+    body: JSON.stringify({p_owner: owner, p_snapshot: snapshot, p_verified_bytes: size, p_verified_sha256: '\\x' + digest,
       ...(subscriber ? {p_fingerprint: '\\x' + proof.fingerprint} : {})}),
   });
   const result = await confirmation.json();
@@ -65,7 +74,85 @@ async function storeVerifiedFile(config: ServerConfig, send: typeof fetch,
   if (!confirmation.ok || result !== snapshot) {
     return reply(503, {error: 'Upload confirmation unavailable. Retry the same backup.'});
   }
-  return reply(200, { snapshotId: snapshot, status: 'stored', verifiedBytes: bytes.length });
+  return reply(200, { snapshotId: snapshot, status: 'stored', verifiedBytes: size });
+}
+
+// The client only receives offsets. Both the upload destination and the resumable
+// session path are established by the server and bound to the signed reservation.
+async function resumeSubscriberFile(config: ServerConfig, send: typeof fetch,
+  proof: Awaited<ReturnType<typeof verifySnapshotProof>>, part: Uint8Array<ArrayBuffer> | null, offset: number | null) {
+  const size = proof.ciphertextBytes;
+  const headers = {apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey};
+  const tus = {...headers, 'Tus-Resumable': '1.0.0'};
+  const identifiers = {p_owner: proof.ownerId, p_snapshot: proof.snapshotId, p_fingerprint: '\\x' + proof.fingerprint};
+  async function rpc(name: string, params: object) {
+    return send(new URL('/rest/v1/rpc/' + name, config.url), {method: 'POST', redirect: 'error',
+      headers: {...headers, 'Content-Type': 'application/json'}, body: JSON.stringify({...identifiers, ...params})});
+  }
+  const reserved = await rpc('journal_cloud_resume_subscriber_backup', {p_challenge: proof.challengeId,
+    p_bytes: size, p_manifest_sha256: '\\x' + proof.manifestSha256});
+  const state = await reserved.json();
+  if (!reserved.ok && state?.code === '23514' && state.message === 'Journal Cloud storage limit reached')
+    return reply(507, {code: 'quota_full'});
+  if (!reserved.ok && state?.code === 'P0410') return reply(410, {code: 'version_removed', snapshotId: proof.snapshotId});
+  if (!reserved.ok) return reply(state?.code === '42501' ? 403 : state?.code === '23514' || state?.code === '22023' ? 409 : 503,
+    {error: 'Backup reservation unavailable'});
+  if (typeof state?.objectPresent !== 'boolean') throw new Error('Missing upload state');
+  const name = proof.ownerId + '/' + proof.snapshotId + '.bin';
+  async function finish() {
+    const bytes = await readStoredFile(config, send, 'journal-cloud-backups/' + name, size);
+    if (bytes.length !== size || await sha256Hex(bytes) !== proof.manifestSha256) {
+      return reply(409, {error: 'Stored backup differs from the signed archive'});
+    }
+    return confirmStoredFile(config, send, proof, size, true);
+  }
+  if (state.objectPresent) return finish();
+  function sessionURL(path: unknown) {
+    // Storage generates an opaque base64url identifier. Rebuild the URL on the
+    // configured API origin, including when local Storage advertises a proxy host.
+    if (typeof path !== 'string' || !/^\/storage\/v1\/upload\/resumable\/[A-Za-z0-9_+=-]+$/.test(path) ||
+        path.length > 2048) throw new Error('Invalid stored upload path');
+    return new URL(path, config.url);
+  }
+  let path: string | null = state.path;
+  let accepted = 0;
+  if (path !== null) {
+    const head = await send(sessionURL(path), {method: 'HEAD', redirect: 'error', headers: tus, cache: 'no-store'});
+    if (head.ok) {
+      const position = head.headers.get('Upload-Offset');
+      if (!position || !/^\d+$/.test(position) || Number(head.headers.get('Upload-Length')) !== size ||
+          Number(position) > size) throw new Error('Invalid upload checkpoint');
+      accepted = Number(position);
+      if (accepted === size) return finish();
+    } else if (head.status === 404 || head.status === 410) {
+      path = null;
+    } else throw new Error('Upload status unavailable');
+  }
+  if (path === null) {
+    const created = await send(new URL(tusPath, config.url), {method: 'POST', redirect: 'error', headers: {...tus,
+      'Upload-Length': String(size), 'Upload-Metadata': 'bucketName ' + btoa('journal-cloud-backups') +
+        ',objectName ' + btoa(name) + ',contentType ' + btoa('application/octet-stream')}});
+    await created.body?.cancel();
+    const location = created.headers.get('Location');
+    if (created.status !== 201 || !location) throw new Error('Cannot start resumable upload');
+    const uri = new URL(location, config.url);
+    // Accept the gateway and unprefixed Storage representation of the same route.
+    path = uri.pathname.replace(/^\/upload\/resumable\//, tusPath + '/');
+    sessionURL(path);
+    const saved = await rpc('journal_cloud_save_subscriber_upload_path', {p_previous: state.path, p_new: path});
+    if (!saved.ok || await saved.json() !== true) throw new Error('Upload session changed');
+  }
+  const progress = (next: number) => reply(200, {snapshotId: proof.snapshotId, status: 'uploading', offset: next});
+  if (offset === null || offset !== accepted) return progress(accepted);
+  const expected = Math.min(transferPart, size - accepted);
+  if (part?.length !== expected) return reply(400, {error: 'Incomplete upload part'});
+  const patch = await send(sessionURL(path), {method: 'PATCH', redirect: 'error',
+    headers: {...tus, 'Content-Type': 'application/offset+octet-stream', 'Upload-Offset': String(accepted)}, body: part});
+  await patch.body?.cancel();
+  if (patch.status !== 204 || patch.headers.get('Upload-Offset') !== String(accepted + expected)) {
+    throw new Error('Upload part unconfirmed');
+  }
+  return accepted + expected === size ? finish() : progress(accepted + expected);
 }
 
 async function readStoredFile(config: ServerConfig, send: typeof fetch, path: string, expectedBytes: number) {
@@ -153,7 +240,8 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
   const subscriberUpload = mode === 'subscriber-upload';
   const upload = subscriberUpload || mode === 'practice-upload';
   const binaryUpload = upload && request.headers.get('Content-Type') === 'application/octet-stream';
-  const maxBytes = binaryUpload ? binaryFileLimit : mode === 'practice-upload' ? proofLimit + 4 * Math.ceil(practiceLimit / 3) : proofLimit;
+  const resumable = subscriberUpload && request.headers.get('X-Journal-Transfer') === 'resumable';
+  const maxBytes = resumable && binaryUpload ? transferPart : binaryUpload ? binaryFileLimit : mode === 'practice-upload' ? proofLimit + 4 * Math.ceil(practiceLimit / 3) : proofLimit;
   if (request.method !== 'POST') return reply(405, { error: 'POST required' });
   if (!config.url || !config.anonKey || !config.serviceRoleKey || !/^[a-z0-9-]{1,100}$/.test(config.audience)) {
     return reply(503, { error: 'Backup service unavailable' });
@@ -185,6 +273,30 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       return reply(403, { error: 'Journal account required' });
     }
 
+    if (resumable) {
+      const range = request.headers.get('X-Journal-Offset');
+      if (binaryUpload ? !range || !/^\d+$/.test(range) : range !== null) return reply(400, {error: 'Invalid upload offset'});
+      const offset = range === null ? null : Number(range);
+      const size = proof?.ciphertextBytes;
+      const digest = proof?.manifestSha256;
+      if (!Number.isSafeInteger(size) || size <= binaryFileLimit || size > subscriberLimit ||
+          typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) ||
+          (offset !== null && (!Number.isSafeInteger(offset) || offset >= size))) return reply(400, {error: 'Invalid transfer'});
+      let part = null;
+      let deviceProof = proof;
+      if (offset !== null) {
+        const expected = Math.min(transferPart, size - offset);
+        part = await boundedBody(request, expected);
+        if (part.length !== expected) return reply(400, {error: 'Incomplete upload part'});
+        const frame = subscriberTransferPart(size, digest, offset, part);
+        deviceProof = {...proof, ciphertextBytes: frame.length, manifestSha256: await sha256Hex(frame)};
+      }
+      let signed;
+      try {
+        signed = await verifySnapshotProof(user.id, config.audience, deviceProof, 'journal-cloud/subscriber-upload/v1');
+      } catch { return reply(403, {error: 'Device signature rejected'}); }
+      return await resumeSubscriberFile(config, send, {...signed, ciphertextBytes: size, manifestSha256: digest}, part, offset);
+    }
     if (subscriberUpload && !binaryUpload) {
       if (proof?.action !== 'begin' || typeof proof.publicKeyHex !== 'string' || Object.keys(proof).length !== 2)
         return reply(400, {error: 'Expected an upload challenge request or a signed binary backup'});
@@ -221,9 +333,25 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
       if (operation.rpc === 'journal_cloud_begin_subscriber_history') {
         return typeof data === 'string' && uuid.test(data) ? reply(200, {challengeId: data}) : reply(503, {error: 'Challenge unavailable'});
       }
+      if (operation.rpc === 'journal_cloud_begin_subscriber_removal') {
+        if (data !== true) return reply(404, {error: 'Backup unavailable'});
+        const snapshotId = operation.params.p_snapshot!;
+        const headers = {apikey: config.serviceRoleKey, Authorization: 'Bearer ' + config.serviceRoleKey, 'Content-Type': 'application/json'};
+        const removed = await send(new URL('/storage/v1/object/journal-cloud-backups', config.url), {
+          method: 'DELETE', headers, redirect: 'error',
+          body: JSON.stringify({prefixes: [user.id + '/' + snapshotId + '.bin']}),
+        });
+        await removed.body?.cancel();
+        if (!removed.ok) return reply(503, {error: 'Removal pending'});
+        const finished = await send(new URL('/rest/v1/rpc/journal_cloud_finish_subscriber_removal', config.url), {
+          method: 'POST', headers, redirect: 'error', body: JSON.stringify({p_owner: user.id, p_snapshot: snapshotId}),
+        });
+        if (!finished.ok || await finished.json() !== true) return reply(503, {error: 'Removal pending'});
+        return reply(200, {snapshotId, status: 'removed'});
+      }
       if (operation.rpc === 'journal_cloud_authorize_subscriber_download') {
         if (data === null) return reply(404, {error: 'Backup unavailable'});
-        if (!Number.isSafeInteger(data?.bytes) || data.bytes < 1 || data.bytes > binaryFileLimit ||
+        if (!Number.isSafeInteger(data?.bytes) || data.bytes < 1 || data.bytes > subscriberLimit ||
             typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(data.sha256)) {
           return reply(503, {error: 'Invalid backup metadata'});
         }
@@ -242,7 +370,7 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
         Number.isFinite(Date.parse(row.createdAt)) && Number.isSafeInteger(row.bytes) && row.bytes > 0)) {
         return reply(503, {error: 'Invalid backup history'});
       }
-      return reply(200, {versions: data.map(({snapshotId, createdAt, bytes}) => ({snapshotId, createdAt, bytes}))});
+      return reply(200, {versions: data.map(({snapshotId, createdAt, bytes, removalPending}) => ({snapshotId, createdAt, bytes, ...(removalPending === true ? {removalPending: true} : {})}))});
     }
 
     const firstDeviceTester = ['journal-first-device-qa-26@example.org', 'journal-first-android-qa-31@example.org'].includes(user.email) && Boolean(user.email_confirmed_at);
@@ -401,6 +529,9 @@ export async function handleJournalCloudPrepare(request: Request, config: Server
     }
     if (!result.ok) {
       if (data?.code === '42501') return reply(403, { error: 'Device, challenge or subscription unavailable' });
+      if (subscriberUpload && data?.code === '23514' && data.message === 'Journal Cloud storage limit reached')
+        return reply(507, {code: 'quota_full'});
+      if (subscriberUpload && data?.code === 'P0410') return reply(410, {code: 'version_removed', snapshotId: verified.snapshotId});
       if (data?.code === '23514') return reply(409, { error: 'Storage limit reached' });
       if (data?.code === '22023') return reply(409, { error: 'Snapshot request conflicts with reservation' });
     }

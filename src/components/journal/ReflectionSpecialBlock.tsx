@@ -1,3 +1,4 @@
+import {resolveJournalRecording} from '../../storage/journalManagedPhoto';
 import React, {useEffect, useRef, useState} from 'react';
 import {
   Alert,
@@ -145,17 +146,23 @@ export default function ReflectionSpecialBlock({
     }
     if (!soundRef.current) {
       Sound.setCategory('Playback');
-      const sound = await new Promise<Sound>((resolve, reject) => {
-        const nextSound = new Sound(block.uri!, '', error => {
-          if (error) {
-            nextSound.release();
-            reject(error);
-            return;
-          }
-          resolve(nextSound);
+      try {
+        const recording = await resolveJournalRecording(block.uri);
+        const sound = await new Promise<Sound>((resolve, reject) => {
+          const nextSound = new Sound(recording, '', error => {
+            if (error) {
+              nextSound.release();
+              reject(error);
+              return;
+            }
+            resolve(nextSound);
+          });
         });
-      });
-      soundRef.current = sound;
+        soundRef.current = sound;
+      } catch {
+        Alert.alert('Could not play voice note', 'Journal could not open this recording on this device.');
+        return;
+      }
     }
     setPlaying(true);
     soundRef.current.play(success => {

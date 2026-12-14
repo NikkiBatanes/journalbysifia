@@ -67,10 +67,14 @@ inline std::string filePath(const std::string &directory, const std::string &lea
   return directory + "/" + leaf;
 }
 
+constexpr size_t subscriberLimit = 12 * 1024 * 1024;
 constexpr size_t practiceLimit = 2 * 1024 * 1024;
 constexpr size_t encodedLimit = 4 * ((practiceLimit + 2) / 3);
 
-inline std::string encodePracticeFile(const std::string &directory, const std::string &leaf) {
+// Read only a validated range of the staged, encrypted regular file. A zero
+// expected size selects the older, bounded whole-file transport.
+inline std::string encodeVaultRange(const std::string &directory, const std::string &leaf,
+    size_t offset, size_t expectedSize, size_t rangeLimit) {
   using journal_snapshot::check;
   const auto path = filePath(directory, leaf);
   const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW);
@@ -78,20 +82,36 @@ inline std::string encodePracticeFile(const std::string &directory, const std::s
   std::unique_ptr<FILE, decltype(&fclose)> file(fdopen(fd, "rb"), fclose);
   if (!file) { close(fd); check(false); }
   struct stat info{};
-  check(fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0 &&
-    info.st_size <= static_cast<off_t>(practiceLimit));
-  std::vector<unsigned char> bytes(static_cast<size_t>(info.st_size));
-  check(fread(bytes.data(), 1, bytes.size(), file.get()) == bytes.size() && fgetc(file.get()) == EOF && !ferror(file.get()));
+  check(fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0);
+  const auto size = static_cast<uint64_t>(info.st_size);
+  check(expectedSize ? size == expectedSize : size <= rangeLimit);
+  check(offset < size && fseeko(file.get(), static_cast<off_t>(offset), SEEK_SET) == 0);
+  std::vector<unsigned char> bytes(static_cast<size_t>(std::min<uint64_t>(rangeLimit, size - offset)));
+  check(fread(bytes.data(), 1, bytes.size(), file.get()) == bytes.size() && !ferror(file.get()));
   std::string result(sodium_base64_encoded_len(bytes.size(), sodium_base64_VARIANT_ORIGINAL), '\0');
   sodium_bin2base64(result.data(), result.size(), bytes.data(), bytes.size(), sodium_base64_VARIANT_ORIGINAL);
   result.pop_back();
   return result;
 }
 
-inline std::string stagePracticeDownload(const std::string &directory, std::string_view encoded) {
+inline std::string encodePracticeFile(const std::string &directory, const std::string &leaf) {
+  return encodeVaultRange(directory, leaf, 0, 0, practiceLimit);
+}
+
+inline std::string encodeSubscriberPart(const std::string &directory, const std::string &leaf,
+    double offset, double size) {
+  constexpr size_t partBytes = 192 * 1024; // divisible by three for concatenating base64 parts
+  journal_snapshot::check(size >= 1 && size <= INT32_MAX && offset >= 0 && offset < size);
+  const auto start = static_cast<size_t>(offset);
+  const auto total = static_cast<size_t>(size);
+  journal_snapshot::check(start == offset && total == size && start % partBytes == 0);
+  return encodeVaultRange(directory, leaf, start, total, partBytes);
+}
+
+inline std::string stagePracticeDownload(const std::string &directory, std::string_view encoded, size_t limit = practiceLimit) {
   using journal_snapshot::check;
-  check(!encoded.empty() && encoded.size() <= encodedLimit && encoded.size() % 4 == 0);
-  std::vector<unsigned char> bytes(std::min(practiceLimit, encoded.size() / 4 * 3));
+  check(!encoded.empty() && encoded.size() <= 4 * ((limit + 2) / 3) && encoded.size() % 4 == 0);
+  std::vector<unsigned char> bytes(std::min(limit, encoded.size() / 4 * 3));
   size_t size = 0;
   check(sodium_base642bin(bytes.data(), bytes.size(), encoded.data(), encoded.size(), nullptr,
     &size, nullptr, sodium_base64_VARIANT_ORIGINAL) == 0 && size > 0);

@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Alert, Image, Platform, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import {Alert, Clipboard, Image, Platform, Pressable, Share, StyleSheet, Text, TextInput, View} from 'react-native';
+import Ionicons from 'react-native-vector-icons/Ionicons';
 import 'react-native-get-random-values';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {createJournalBackup, validateJournalBackup} from '../services/journalBackupContract';
@@ -14,6 +15,7 @@ import ExpandableJournalPhoto from '../components/journal/shared/ExpandableJourn
 import {reopenPracticePhotoReflection} from './readPracticePhotoReflection';
 import {JournalBackupEntryReview} from './JournalBackupEntryReview';
 import {lastExportKey} from '../services/localBackupReminder';
+import {formatLocalDateLong} from '../utils/date';
 import {useTheme} from '../theme/ThemeContext';
 
 type BackupAction = 'export' | 'inventory' | 'restore' | 'saveLocal' | 'openLocal';
@@ -97,13 +99,13 @@ function RestoredPracticePhoto({photo, number}: {
   );
 }
 
-export default function SampleLocalBackup() {
+export default function SampleLocalBackup({children}: React.PropsWithChildren) {
   const {colors, fontFamily} = useTheme();
   const [showPractice, setShowPractice] = useState(false);
   const [mode, setMode] = useState<BackupAction | null>(null);
   const [localPreview, setLocalPreview] = useState<ReturnType<typeof inspectLocalSnapshotResult> | null>(null);
   const [entryReview, setEntryReview] = useState<Awaited<ReturnType<typeof compareLocalSnapshotResult>> | null>(null);
-  const [confirmAdditions, setConfirmAdditions] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const [restoredPhoto, setRestoredPhoto] = useState<string | null>(null);
   const [practiceReflection, setPracticeReflection] = useState<Awaited<ReturnType<typeof reopenPracticePhotoReflection>> | null>(null);
   const [photoLoaded, setPhotoLoaded] = useState(false);
@@ -113,6 +115,8 @@ export default function SampleLocalBackup() {
   const exporting = mode === 'export' || mode === 'inventory' || mode === 'saveLocal';
   const validCount = /^\d{1,3}$/.test(entryCount) && Number(entryCount) <= 300;
   const [code, setCode] = useState('');
+  const codeCreatedAt = useRef<Date | null>(null);
+  const [copied, setCopied] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [message, setMessage] = useState('');
   const [lastExport, setLastExport] = useState<Date | null>(null);
@@ -172,7 +176,7 @@ export default function SampleLocalBackup() {
     sampleDocument.current = null;
     setLocalPreview(null);
     setEntryReview(null);
-    setConfirmAdditions(false);
+    setShowDetails(false);
     setMode(null);
     setCode('');
     setAcknowledged(false);
@@ -183,11 +187,30 @@ export default function SampleLocalBackup() {
     setPracticeReflection(null);
     try {
       setCode(operation === 'restore' || operation === 'openLocal' ? '' : newRecoveryCode());
+      codeCreatedAt.current = operation === 'saveLocal' ? new Date() : null;
+      setCopied(false);
       setEntryCount('300');
       setAcknowledged(false);
       setMode(operation);
     } catch {
       setMessage('Journal could not generate a recovery code. Try again.');
+    }
+  }
+  async function shareLocalRecoveryCode() {
+    if (mode !== 'saveLocal' || !codeCreatedAt.current || running.current) {return;}
+    running.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      const title = `Journal by siFia backup · ${codeCreatedAt.current.toLocaleString()}`;
+      await Share.share({message: `${title}\n\nRecovery code\n${code}`}, {
+        excludedActivityTypes: ['com.apple.UIKit.activity.AirDrop', 'com.apple.UIKit.activity.Message', 'com.apple.UIKit.activity.Mail'],
+      });
+    } catch {
+      if (mounted.current) {setMessage('Couldn’t open save options. Try again or use Copy code.');}
+    } finally {
+      running.current = false;
+      if (mounted.current) {setBusy(false);}
     }
   }
   async function checkLocalJournal(operation: 'count' | 'photos' | 'snapshot' = 'count') {
@@ -255,7 +278,7 @@ export default function SampleLocalBackup() {
           if (mounted.current) {
             setLastExport(completed);
             reset();
-            setMessage('Backup file saved. Select Restore from backup to open it with your recovery code.');
+            setMessage('Backup file saved.');
           }
         }
         return;
@@ -270,6 +293,7 @@ export default function SampleLocalBackup() {
         selectedDocument.current = opened;
         if (hasDeviceRestoreSample(opened)) {sampleDocument.current = opened;}
         setLocalPreview(contents);
+        if (contents.entrySections.length) {await readRestoreOptions(opened);}
         return;
       }
       if (!exporting && typeof archive.finishSampleRestorePreview !== 'function') {
@@ -325,7 +349,7 @@ export default function SampleLocalBackup() {
         'Could not preview the sample. Check the file and recovery code, then try again.');
     } finally {
       running.current = false;
-      setBusy(false);
+      if (mounted.current) {setBusy(false);}
     }
   }
   async function compare() {
@@ -400,45 +424,59 @@ export default function SampleLocalBackup() {
       if (mounted.current) {setBusy(false);}
     }
   }
+  async function readRestoreOptions(document: string, includeActivityCopies = false) {
+    setMessage('');
+    setEntryReview(null);
+    try {
+      const review = await compareLocalSnapshotResult(document,
+        (uri, remaining) => nativeArchive().describeLocalPickerPhoto(uri, remaining), includeActivityCopies);
+      if (mounted.current && selectedDocument.current === document) {setEntryReview(review);}
+    } catch {
+      if (mounted.current && selectedDocument.current === document) {
+        setMessage('Journal couldn’t check which entries you can restore. Try again after saving any open edits.');
+      }
+    }
+  }
   async function compareWithDevice(includeActivityCopies = false) {
     const document = selectedDocument.current;
     if (!document || running.current) {return;}
     running.current = true;
     setBusy(true);
-    setMessage('');
-    setEntryReview(null);
-    setConfirmAdditions(false);
     try {
-      const review = await compareLocalSnapshotResult(document,
-        (uri, remaining) => nativeArchive().describeLocalPickerPhoto(uri, remaining), includeActivityCopies);
-      if (mounted.current) {setEntryReview(review);}
-    } catch {
-      if (mounted.current) {setMessage('Could not compare entries. Check that device photos are available and try again after saving your edits.');}
+      await readRestoreOptions(document, includeActivityCopies);
     } finally {
       running.current = false;
       if (mounted.current) {setBusy(false);}
     }
   }
+  const sessionNotesOnly = !!entryReview?.count && entryReview.count === entryReview.recoveredSessionNotes;
   async function addMissingEntries() {
-    if (!entryReview?.count || !confirmAdditions || running.current) {return;}
+    if (!entryReview?.count || running.current) {return;}
     running.current = true;
     setBusy(true);
+    setMessage('');
     try {
       await entryReview.confirm();
       if (mounted.current) {
         reset();
-        setMessage(`Added ${entryReview.count} missing ${entryReview.count === 1 ? 'entry' : 'entries'} to this journal.`);
+        if (sessionNotesOnly) {
+          setMessage(entryReview.recoveredNoteDate
+            ? `Session Note restored. Find it in Moments under ${formatLocalDateLong(entryReview.recoveredNoteDate)}.`
+            : `${entryReview.count} Session Notes restored. Find them in Moments under their original dates.`);
+        } else {
+          setMessage(`Restored ${entryReview.count} ${entryReview.count === 1 ? 'item' : 'items'} to your journal.`);
+        }
       }
     } catch (error) {
       if (mounted.current) {
         if (entryReview.importsPhotos) {reset();}
-        setConfirmAdditions(false);
+        setShowDetails(false);
         setEntryReview(null);
         setMessage(error instanceof JournalBackupRestoreExecutionError && error.recoveryRequired
           ? 'Close and reopen Journal to recover the interrupted restore.'
           : error instanceof JournalBackupRestoreExecutionError && error.code === 'restore_preview_stale'
-            ? (entryReview.importsPhotos ? 'Your journal changed. Open the backup again to compare.' : 'Your journal changed after this comparison. Compare again before adding entries.')
-            : 'Could not finish adding entries. Reopen the backup and compare again.');
+            ? (entryReview.importsPhotos ? 'Your journal changed. Open the backup again to compare.' : 'Your journal changed. Tap Check again to update the restore options.')
+            : 'Couldn’t finish restoring. Open the backup again and retry.');
       }
     } finally {
       running.current = false;
@@ -526,39 +564,94 @@ export default function SampleLocalBackup() {
       <Text style={[text, styles.buttonText]}>{label}</Text>
     </Pressable>
   );
+  function primaryButton(label: string, onPress: () => void, disabled: boolean) {
+    return (
+      <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={onPress}
+        style={({pressed}) => [styles.primary, {backgroundColor: disabled ? colors.lightBlue : colors.sage}, pressed && styles.pressed]}>
+        <Text style={[text, styles.buttonText, {color: disabled ? colors.sage : colors.white}]}>{label}</Text>
+      </Pressable>
+    );
+  }
+  const panel = {backgroundColor: colors.cardBackground, borderColor: colors.cardBorder};
+  const secondaryText = [text, styles.body, {color: colors.textGray}];
+  function heading(icon: string, title: string, description?: string) {
+    return (
+      <View style={styles.heading}>
+        <View style={[styles.heroTile, {backgroundColor: colors.lightBlue}]}>
+          <Ionicons name={icon} size={27} color={colors.sage} />
+        </View>
+        <Text accessibilityRole="header" style={[text, styles.title]}>{title}</Text>
+        {description && <Text style={secondaryText}>{description}</Text>}
+      </View>
+    );
+  }
+  function fileRow(label: string, detail: string, icon: string, operation: 'saveLocal' | 'openLocal') {
+    return (
+      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={detail}
+        accessibilityState={{disabled: busy}} disabled={busy} onPress={() => start(operation)}
+        style={({pressed}) => [styles.fileRow, pressed && {backgroundColor: colors.lightBlue}]}>
+        <Ionicons name={icon} size={23} color={colors.sage} />
+        <View style={styles.rowCopy}>
+          <Text style={[text, styles.rowTitle]}>{label}</Text>
+          <Text style={[text, styles.caption, {color: colors.textGray}]}>{detail}</Text>
+        </View>
+        <Ionicons name="chevron-forward" size={17} color={colors.textGray} />
+      </Pressable>
+    );
+  }
   return (
     <View style={styles.section}>
-      <Text accessibilityRole="header" style={[text, styles.title]}>Local backup</Text>
-      {!mode && !localPreview && <Text style={text}>Save an encrypted backup to Files without signing in or subscribing. Keep a copy outside the app so you can use it after reinstalling Journal.</Text>}
       {localPreview && <>
-        <Text accessibilityRole="header" style={[text, styles.title]}>Backup contents</Text>
-        <Text style={text}>Your recovery code opened this backup.</Text>
-        <Text style={text}>Saved {new Date(localPreview.createdAt).toLocaleString()}</Text>
-        <Text style={text}>{localPreview.records} {localPreview.records === 1 ? 'record' : 'records'} in this backup</Text>
-        {localPreview.entrySections.length > 0 && <Text accessibilityRole="header" style={[text, styles.buttonText]}>Entries you can compare</Text>}
-        {localPreview.entrySections.map(([label, count]) => <Text key={label} style={text}>{label} · {count}</Text>)}
-        <Text style={text}>Attached photos · {localPreview.photos}{localPreview.photos > 0 ? ` (${localPreview.photoBytes.toLocaleString()} bytes)` : ''}</Text>
-        {localPreview.fileOnlySections.length > 0 && <>
-          <Text accessibilityRole="header" style={[text, styles.buttonText]}>Saved in the file only</Text>
-          <Text style={text}>These items stay in the backup when you restore with this version of Journal.</Text>
-          {localPreview.fileOnlySections.map(([label, count]) => <Text key={label} style={text}>{label} · {count}</Text>)}
-        </>}
-        {localPreview.entrySections.length > 0 && button('Compare with this device', () => compareWithDevice(), busy)}
-        {entryReview && <>
-          {entryReview.availableActivityCopies > 0 && <>
-            <Text style={text}>The backup contains writing from a playbook activity. You can recover it as a standalone draft in Prayers. The copy will have no link to the playbook.</Text>
-            <Pressable accessibilityRole="checkbox" accessibilityState={{checked: entryReview.includeActivityCopies, disabled: busy}}
-              disabled={busy} onPress={() => compareWithDevice(!entryReview.includeActivityCopies)} style={styles.button}>
-              <Text style={text}>{entryReview.includeActivityCopies ? '☑' : '☐'}  Recover as standalone prayer drafts ({entryReview.availableActivityCopies})</Text>
-            </Pressable>
+        {heading('documents-outline', 'Restore from backup')}
+        <View style={[styles.summary, panel]}>
+          <View style={styles.fileDate}>
+            <Ionicons name="document-text-outline" size={20} color={colors.sage} />
+            <Text style={[text, styles.caption, styles.flex]}>Backup from {new Date(localPreview.createdAt).toLocaleString()}</Text>
+          </View>
+          {busy && <Text accessibilityLiveRegion="polite" style={text}>{entryReview ? 'Restoring…' : 'Checking your backup…'}</Text>}
+          {entryReview && <>
+            {entryReview.availableActivityCopies > 0 && <Pressable accessibilityRole="checkbox"
+              accessibilityState={{checked: entryReview.includeActivityCopies, disabled: busy}}
+              disabled={busy} onPress={() => compareWithDevice(!entryReview.includeActivityCopies)} style={styles.confirmRow}>
+              <Text style={text}>{entryReview.includeActivityCopies ? '☑' : '☐'}  Save activity prayers as separate drafts ({entryReview.availableActivityCopies})</Text>
+            </Pressable>}
+            {entryReview.count > 0 ? <>
+              <Text style={[text, styles.body]}>{sessionNotesOnly
+                ? entryReview.recoveredNoteDate
+                  ? `Your Session Note from ${formatLocalDateLong(entryReview.recoveredNoteDate)} will return to Moments.`
+                  : 'Your Session Notes will return to their original dates in Moments.'
+                : 'Restore the missing items and keep your current entries and edits.'}</Text>
+              {primaryButton(sessionNotesOnly
+                ? entryReview.count === 1 ? 'Restore Session Note' : `Restore ${entryReview.count} Session Notes`
+                : `Restore ${entryReview.count} ${entryReview.count === 1 ? 'item' : 'items'}`, addMissingEntries, busy)}
+            </> : <Text style={[text, styles.body]}>There’s nothing to restore right now.</Text>}
+            {entryReview.groups.matching.length > 0 && <Text style={text}>Already on this phone · {entryReview.groups.matching.length}</Text>}
+            {entryReview.held + entryReview.groups.review.length > 0 && <Text style={text}>Skipped items · {entryReview.held + entryReview.groups.review.length}. See backup details for the reasons.</Text>}
           </>}
-          <JournalBackupEntryReview groups={entryReview.groups} />
-          {entryReview.held > 0 && <Text style={text}>Missing entries held for review · {entryReview.held}</Text>}
-          {entryReview.count > 0 && (confirmAdditions ? <>
-            <Text style={text}>Add {entryReview.count} {entryReview.count === 1 ? 'entry' : 'entries'} to this device? Your existing entries and edits will be kept.</Text>
-            {button('Confirm additions', addMissingEntries, busy)}
-            {button('Cancel additions', () => setConfirmAdditions(false), busy)}
-          </> : button(`Add ${entryReview.count} missing ${entryReview.count === 1 ? 'entry' : 'entries'}`, () => setConfirmAdditions(true), busy))}
+          {!!message && <Text accessibilityLiveRegion="polite" style={text}>{message}</Text>}
+          {!busy && !entryReview && (localPreview.entrySections.length > 0
+            ? primaryButton('Check again', () => compareWithDevice(), false)
+            : <Text style={text}>This backup has no entries to restore.</Text>)}
+        </View>
+        <Pressable accessibilityRole="button" accessibilityState={{expanded: showDetails}}
+          onPress={() => setShowDetails(value => !value)} style={styles.disclosure}>
+          <Text style={[text, styles.buttonText]}>{showDetails ? 'Hide backup details' : 'View backup details'}</Text>
+          <Ionicons name={showDetails ? 'chevron-up' : 'chevron-down'} size={18} color={colors.sage} />
+        </Pressable>
+        {showDetails && <>
+          <Text style={text}>{localPreview.records} {localPreview.records === 1 ? 'record' : 'records'} in this backup</Text>
+          {localPreview.entrySections.map(([label, count]) => <Text key={label} style={text}>{label} · {count}</Text>)}
+          {localPreview.photos > 0 && <Text style={text}>Attached photos · {localPreview.photos}</Text>}
+          {localPreview.recordings > 0 && <Text style={text}>Voice recordings · {localPreview.recordings}</Text>}
+          {localPreview.unavailableAttachments > 0 && <Text style={text}>Some attachments are missing from this file. Journal skips entries that need them.</Text>}
+          {localPreview.fileOnlySections.length > 0 && <>
+            <Text accessibilityRole="header" style={[text, styles.buttonText]}>Saved in the file only</Text>
+            {localPreview.fileOnlySections.map(([label, count]) => <Text key={label} style={text}>{label} · {count}</Text>)}
+          </>}
+          {entryReview && <>
+            <JournalBackupEntryReview groups={entryReview.groups} />
+            {button('Check again', () => compareWithDevice(entryReview.includeActivityCopies), busy)}
+          </>}
         </>}
         {showPractice && selectedDocument.current && localSnapshotToken(selectedDocument.current) && <>
           {button('Add missing entries to practice journal', () => confirmStreamedSnapshot(true), busy)}
@@ -567,36 +660,64 @@ export default function SampleLocalBackup() {
         {showPractice && sampleDocument.current && button('Confirm restore to test journal', () => {
           if (sampleDocument.current) {void checkIsolatedJournal(sampleDocument.current);}
         }, busy)}
-        {button('Close preview', () => {reset(); setMessage('');}, busy)}
+        {button('Close', () => {reset(); setMessage('');}, busy)}
       </>}
       {!mode && !localPreview && <>
-        {lastExport && <Text style={text}>Last local export from this device · {lastExport.toLocaleString()}</Text>}
-        {button('Save encrypted backup', () => start('saveLocal'), busy)}
-        {button('Restore from backup', () => start('openLocal'), busy)}
+        {heading('folder-open-outline', 'Local backup')}
+        {!!message && <Text accessibilityLiveRegion="polite" style={[text, styles.notice, panel]}>{message}</Text>}
+        <View style={[styles.fileMenu, panel]}>
+          {fileRow('Save encrypted backup', 'Keep a copy of your journal in a file.', 'download-outline', 'saveLocal')}
+          <View style={[styles.divider, {backgroundColor: colors.cardBorder}]} />
+          {fileRow('Restore from backup', 'Bring back missing entries from a file.', 'refresh-outline', 'openLocal')}
+        </View>
+        {lastExport && <Text style={[text, styles.caption, {color: colors.textGray}]}>Last saved on this device · {lastExport.toLocaleString()}</Text>}
+        {children}
       </>}
       {exporting && <>
-        {mode === 'saveLocal' && <>
-          <Text style={text}>You can restore missing local journal entries, reflections and prayers, including their supported JPEG and PNG photos. You can resume unfinished guided reflections and Session Notes with their saved writing and note blocks. To restore a draft edit to a Session Note, its original local note must match or be restored with it. Drafts with photos or recordings stay in the file for now. You can resume standalone prayer drafts and unfinished responses when their original local prayer requests match or can be restored with them. You can resume unfinished morning and evening routine steps when there is no competing saved result. You can also restore Reviews, Bible studies and morning or evening routine progress when their linked entries are available.</Text>
-          <Text style={text}>For a prayer draft linked to a playbook activity, you can choose to recover its writing as a standalone draft if that prayer type and date are available. Responses with an unverified request, other unsupported drafts, Gospel records, selected settings and older records stay in the file. Audio recordings are excluded.</Text>
-        </>}
         {mode === 'inventory' && <>
           <Text style={text}>Choose 0 to 300 practice entries. Samples with two or more entries include three photos.</Text>
           <TextInput accessibilityLabel="Number of sample entries" keyboardType="number-pad"
             value={entryCount} onChangeText={setEntryCount} editable={!busy} maxLength={3}
             style={[text, styles.input, {borderColor: colors.chevronColor}]} />
         </>}
-        <Text style={text}>Keep this recovery code somewhere separate from the backup. You’ll need it to open the file.</Text>
-        <Text testID="sample-backup-recovery-code" selectable style={[text, styles.code]}>{displayedCode}</Text>
-        <Pressable accessibilityRole="checkbox" accessibilityState={{checked: acknowledged, disabled: busy}}
-          disabled={busy} onPress={() => setAcknowledged(!acknowledged)} style={styles.button}>
-          <Text style={text}>{acknowledged ? '☑' : '☐'}  I saved my recovery code</Text>
+        {heading('key-outline', 'Save your recovery code', 'You’ll need this code to open the backup. Keep it somewhere separate from the file.')}
+        <View style={[styles.codeCard, panel]}>
+          <Text testID="sample-backup-recovery-code" selectable style={[text, styles.code]}>{displayedCode}</Text>
+          <View style={[styles.codeActions, {borderTopColor: colors.cardBorder}]}>
+            {mode === 'saveLocal' && Platform.OS === 'ios' && (
+              <Pressable accessibilityRole="button" accessibilityLabel="Save recovery code…" disabled={busy} onPress={shareLocalRecoveryCode}
+                style={({pressed}) => [styles.codeAction, pressed && styles.pressed]}>
+                <Ionicons name="share-outline" size={18} color={colors.sage} />
+                <Text style={[text, styles.actionText]}>Save code…</Text>
+              </Pressable>
+            )}
+            <Pressable accessibilityRole="button" onPress={() => {Clipboard.setString(code); setCopied(true);}}
+              style={({pressed}) => [styles.codeAction, pressed && styles.pressed]}>
+              <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={17} color={colors.sage} />
+              <Text accessibilityLiveRegion="polite" style={[text, styles.actionText]}>{copied ? 'Copied' : 'Copy code'}</Text>
+            </Pressable>
+          </View>
+        </View>
+        <Pressable accessibilityRole="checkbox" accessibilityLabel="I saved my recovery code"
+          accessibilityState={{checked: acknowledged, disabled: busy}} disabled={busy}
+          onPress={() => setAcknowledged(value => !value)} style={styles.confirmRow}>
+          <View style={[styles.checkbox, {borderColor: colors.sage, backgroundColor: acknowledged ? colors.sage : colors.cardBackground}]}>
+            {acknowledged && <View style={[styles.checkmark, {borderColor: colors.white}]} />}
+          </View>
+          <Text style={[text, styles.confirmLabel]}>I saved my recovery code</Text>
         </Pressable>
       </>}
       {(mode === 'restore' || mode === 'openLocal') && !preview && <>
-        <Text style={text}>{mode === 'openLocal' ? 'Enter your recovery code, then choose your backup file. You can review the contents before adding entries.' : 'Enter the recovery code saved with this sample.'}</Text>
-        <TextInput accessibilityLabel="Backup recovery code" placeholder="Recovery code" secureTextEntry
-          autoCapitalize="none" autoCorrect={false} autoComplete="off" maxLength={96} value={code}
-          editable={!busy} onChangeText={setCode} style={[text, styles.input, {borderColor: colors.chevronColor}]} />
+        {heading('key-outline', 'Open your backup', mode === 'openLocal'
+          ? 'Enter your recovery code to choose and preview a backup file.'
+          : 'Enter the recovery code saved with this sample.')}
+        <View style={[styles.inputCard, panel]}>
+          <Text style={[text, styles.actionText]}>Recovery code</Text>
+          <TextInput accessibilityLabel="Backup recovery code" placeholder="Type or paste your code" secureTextEntry
+            placeholderTextColor={colors.textGray} autoCapitalize="none" autoCorrect={false} autoComplete="off"
+            maxLength={96} value={code} editable={!busy} onChangeText={setCode}
+            style={[text, styles.codeInput, {borderColor: colors.inputBorder}]} />
+        </View>
       </>}
       {preview && <>
         <Text accessibilityRole="header" style={[text, styles.title]}>Restore preview</Text>
@@ -632,15 +753,18 @@ export default function SampleLocalBackup() {
         </>}
       </>}
       {mode && <>
-        {!preview && button(busy ? 'Working…' : exporting ? 'Choose save location' : 'Choose backup file', choose,
+        {!preview && primaryButton(busy ? 'Working…' : exporting ? 'Choose save location' : 'Choose backup file', choose,
           busy || !canChooseFile)}
-        {button('Cancel', () => {reset(); setMessage('');}, busy)}
+        <Pressable accessibilityRole="button" disabled={busy} accessibilityState={{disabled: busy}}
+          onPress={() => {reset(); setMessage('');}} style={styles.cancel}>
+          <Text style={[text, styles.buttonText]}>Cancel</Text>
+        </Pressable>
       </>}
       {restoredPhoto && <Image source={{uri: restoredPhoto}} style={{width: 64, height: 64}}
         accessible accessibilityLabel="Restored practice photo"
         onLoad={() => setPhotoLoaded(true)} onError={() => setMessage('The restored photo could not be displayed.')} />}
       {photoLoaded && <Text style={text}>Restored photo displayed</Text>}
-      {!!message && <Text accessibilityLiveRegion="polite" style={text}>{message}</Text>}
+      {!!message && mode && !localPreview && <Text accessibilityLiveRegion="polite" style={[text, styles.notice, panel]}>{message}</Text>}
       {__DEV__ && !mode && !localPreview && <>
         <Pressable accessibilityRole="button" accessibilityState={{expanded: showPractice, disabled: busy}}
           disabled={busy} onPress={() => {setPracticeReflection(null); setShowPractice(value => !value);}} style={styles.button}>
@@ -673,11 +797,38 @@ export default function SampleLocalBackup() {
 
 const styles = StyleSheet.create({
   practicePhoto: {width: '100%', height: 160, borderRadius: 16},
-  section: {padding: 16, gap: 8},
-  title: {fontSize: 17, fontWeight: '600'},
+  section: {gap: 14, paddingVertical: 4},
+  heading: {gap: 8, marginBottom: 4},
+  heroTile: {width: 52, height: 52, borderRadius: 17, justifyContent: 'center', alignItems: 'center', marginBottom: 5},
+  title: {fontSize: 30, lineHeight: 37, fontWeight: '700', letterSpacing: -0.7},
+  fileMenu: {borderRadius: 20, borderWidth: 1, overflow: 'hidden'},
+  fileRow: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 17, paddingVertical: 17, gap: 13},
+  rowCopy: {flex: 1, gap: 4},
+  rowTitle: {fontSize: 17, fontWeight: '600'},
+  caption: {fontSize: 14, lineHeight: 20},
+  divider: {height: StyleSheet.hairlineWidth, marginLeft: 53},
+  summary: {borderWidth: 1, borderRadius: 18, padding: 16, gap: 12},
+  fileDate: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  flex: {flex: 1},
+  disclosure: {minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  notice: {padding: 14, borderWidth: 1, borderRadius: 14, fontSize: 15, lineHeight: 22},
+  inputCard: {borderWidth: 1, borderRadius: 18, padding: 15, gap: 8},
+  codeInput: {borderWidth: 1, borderRadius: 10, minHeight: 48, paddingHorizontal: 12, fontSize: 16},
+  body: {fontSize: 15, lineHeight: 22},
+  codeCard: {borderWidth: 1, borderRadius: 16, marginTop: 4},
+  codeActions: {flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth},
+  codeAction: {flex: 1, minHeight: 48, gap: 7, flexDirection: 'row', alignItems: 'center', justifyContent: 'center'},
+  actionText: {fontSize: 15, fontWeight: '600', flexShrink: 1},
+  confirmRow: {flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48},
+  confirmLabel: {fontSize: 15, flex: 1},
+  checkbox: {width: 22, height: 22, borderWidth: 1.5, borderRadius: 6, alignItems: 'center', justifyContent: 'center'},
+  checkmark: {width: 7, height: 12, borderRightWidth: 2, borderBottomWidth: 2, transform: [{rotate: '45deg'}], marginBottom: 3},
+  primary: {minHeight: 48, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 14, alignItems: 'center', justifyContent: 'center'},
+  cancel: {minHeight: 44, justifyContent: 'center', alignItems: 'center'},
+  pressed: {opacity: 0.8},
   button: {minHeight: 44, justifyContent: 'center'},
   buttonText: {fontWeight: '600'},
-  code: {fontSize: 17, fontFamily: Platform.select({ios: 'Menlo', android: 'monospace'})},
+  code: {paddingHorizontal: 8, paddingVertical: 20, fontSize: 20, lineHeight: 30, textAlign: 'center', fontFamily: Platform.select({ios: 'Menlo', android: 'monospace'})},
   disabled: {opacity: 0.45},
   input: {minHeight: 44, paddingHorizontal: 12, borderWidth: 1, borderRadius: 8},
 });

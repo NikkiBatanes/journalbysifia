@@ -64,6 +64,27 @@ describe('Journal encrypted storage spike key boundary', () => {
     expect(mockedKeychain.setGenericPassword).not.toHaveBeenCalled();
   });
 
+  it('creates a single key for concurrent first opens and retries a failed Keychain write', async () => {
+    const random = jest.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(buffer => {
+      (buffer as Uint8Array).fill(0xab);
+      return buffer;
+    });
+    mockedKeychain.getGenericPassword.mockResolvedValue(false);
+    mockedKeychain.setGenericPassword.mockResolvedValueOnce(false).mockResolvedValue({
+      service: 'spike', storage: 'keychain',
+    });
+    try {
+      const first = await Promise.allSettled([getOrCreateSpikeEncryptionKey(), getOrCreateSpikeEncryptionKey()]);
+      expect(first.map(result => result.status)).toEqual(['rejected', 'rejected']);
+      expect(mockedKeychain.setGenericPassword).toHaveBeenCalledTimes(1);
+      await expect(Promise.all([getOrCreateSpikeEncryptionKey(), getOrCreateSpikeEncryptionKey()]))
+        .resolves.toEqual(['ab'.repeat(32), 'ab'.repeat(32)]);
+      expect(mockedKeychain.setGenericPassword).toHaveBeenCalledTimes(2);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
   it('leaves a missing key missing when checking an existing test database', async () => {
     mockedKeychain.getGenericPassword.mockResolvedValue(false);
     await expect(readSpikeEncryptionKey()).resolves.toBeNull();

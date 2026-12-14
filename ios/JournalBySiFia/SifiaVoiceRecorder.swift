@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Darwin
 
 @objc(SifiaVoiceRecorder)
 class SifiaVoiceRecorder: NSObject {
@@ -108,6 +109,29 @@ class SifiaVoiceRecorder: NSObject {
     recordingURL = nil
     deactivateAudioSession()
     resolve(nil)
+  }
+
+  @objc(archiveRecording:resolver:rejecter:)
+  func archiveRecording(_ leaf: String, resolver resolve: RCTPromiseResolveBlock,
+                        rejecter reject: RCTPromiseRejectBlock) {
+    do {
+      guard leaf.count == 40, leaf.hasSuffix(".m4a"), UUID(uuidString: String(leaf.dropLast(4))) != nil else {
+        throw CocoaError(.fileReadInvalidFileName)
+      }
+      let source = try voiceNotesDirectory().appendingPathComponent(leaf)
+      let cache = URL(fileURLWithPath: (NSTemporaryDirectory() as NSString).standardizingPath, isDirectory: true)
+      let target = cache.appendingPathComponent(leaf)
+      var original = stat()
+      guard source != recordingURL, lstat(source.path, &original) == 0,
+            (original.st_mode & S_IFMT) == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+      if link(source.path, target.path) != 0 && errno != EEXIST { throw CocoaError(.fileWriteUnknown) }
+      var staged = stat()
+      guard lstat(target.path, &staged) == 0, staged.st_ino == original.st_ino,
+            staged.st_dev == original.st_dev else { throw CocoaError(.fileReadUnknown) }
+      resolve(target.absoluteString)
+    } catch {
+      reject("recording_unavailable", "Journal could not open the saved recording.", error)
+    }
   }
 
   private func voiceNotesDirectory() throws -> URL {

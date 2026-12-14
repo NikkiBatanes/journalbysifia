@@ -1,11 +1,12 @@
 import {DeviceEventEmitter} from 'react-native';
-import {uploadSubscriberBackup} from '../journalSubscriberBackupUpload';
+import {countPendingSubscriberBackups, uploadSubscriberBackup} from '../journalSubscriberBackupUpload';
 
 import {watchPendingSubscriberUpload} from '../journalSubscriberUploadRetry';
 import type {NetInfoState} from '@react-native-community/netinfo';
 
 const mockListen = jest.fn();
 const mockEnrolled = jest.fn();
+jest.mock('../journalSubscriberAutomaticBackup', () => ({queueAutomaticSubscriberBackup: jest.fn(async () => false)}));
 jest.mock('@react-native-community/netinfo', () => ({
   addEventListener: (listener: (state: NetInfoState) => void) => mockListen(listener),
 }));
@@ -17,9 +18,9 @@ const ciphertext = 'AQID';
 const selection = {note: {id: 'note', selected_date: '2026-11-29'}, code: 'b'.repeat(64)};
 const mockSession = jest.fn();
 const mockRequest = jest.fn();
-const mockNative = {subscriberHistoryProof: jest.fn(), subscriberUploadProof: jest.fn(), encodeSubscriberVaultFile: jest.fn()};
+const mockNative = {subscriberHistoryProof: jest.fn(), subscriberUploadProof: jest.fn(), encodeSubscriberVaultFile: jest.fn(), encodeSubscriberVaultPart: jest.fn()};
 const mockStage = jest.fn();
-const mockQueue = {read: jest.fn(), save: jest.fn(), remove: jest.fn(), close: jest.fn()};
+const mockQueue = {count: jest.fn(), read: jest.fn(), save: jest.fn(), saveParts: jest.fn(), remove: jest.fn(), close: jest.fn()};
 const mockFetch = jest.fn();
 const originalFetch = global.fetch;
 jest.mock('../journalSubscriberConnection', () => ({subscriberConnection: () => ({
@@ -32,12 +33,13 @@ jest.mock('../journalSubscriberEnrollment', () => ({enrolledSubscriberWrapper: a
 }));
 jest.mock('../../native/NativeJournalArchiveCrypto', () => ({__esModule: true, default: mockNative}));
 jest.mock('../journalSavedSessionNoteSnapshot', () => ({withSavedSessionNote: (...args: unknown[]) => mockStage(...args)}));
-jest.mock('../journalSubscriberUploadQueue', () => ({openSubscriberUploadQueue: async () => mockQueue}));
+jest.mock('../journalSubscriberUploadQueue', () => ({...jest.requireActual('../journalSubscriberUploadQueue'), openSubscriberUploadQueue: async () => mockQueue}));
 
 let pending: {snapshotId: string; ciphertext: string}[];
 beforeEach(() => {
   jest.resetAllMocks();
   pending = [];
+  mockQueue.count.mockImplementation(async () => pending.length);
   mockQueue.read.mockImplementation(async () => pending[0]);
   mockQueue.save.mockImplementation(async (_scope, id, data) => {pending.push({snapshotId: id, ciphertext: data});});
   mockQueue.remove.mockImplementation(async (_scope, id) => {pending = pending.filter(item => item.snapshotId !== id);});
@@ -63,8 +65,8 @@ it('sends the selected encrypted bytes and clears the pending version only after
   expect(JSON.parse(options.headers['X-Journal-Proof'])).toMatchObject({challengeId, snapshotId, ciphertextBytes: 3});
   expect(mockQueue.remove).toHaveBeenCalledWith('journal-test/' + owner + '/vault/key', snapshotId);
 });
-it.each([0, 1])('checks the encrypted size at the 2 MiB boundary plus %i bytes before queueing', async extra => {
-  const limit = 2 * 1024 * 1024;
+it.each([0, 1])('checks the encrypted size at the 12 MiB boundary plus %i bytes before queueing', async extra => {
+  const limit = 12 * 1024 * 1024;
   const size = limit + extra;
   mockStage.mockImplementationOnce((_owner, _note, _code, _wrapper, consume) =>
     consume({leaf: 'encrypted-file', snapshotId, containerBytes: size}));
@@ -75,10 +77,28 @@ it.each([0, 1])('checks the encrypted size at the 2 MiB boundary plus %i bytes b
     expect(mockRequest).not.toHaveBeenCalled();
     expect(mockFetch).not.toHaveBeenCalled();
   } else {
-    mockNative.encodeSubscriberVaultFile.mockResolvedValueOnce(Buffer.alloc(limit).toString('base64'));
-    mockFetch.mockResolvedValueOnce({ok: true, json: async () => ({snapshotId, status: 'stored', verifiedBytes: size})});
-    await expect(uploadSubscriberBackup(owner, selection)).resolves.toBe('stored');
-    expect(mockFetch.mock.calls[0][1].body.length).toBe(limit);
+    const partBytes = 192 * 1024;
+    mockNative.encodeSubscriberVaultPart.mockImplementation(async (_leaf, offset: number, total: number) =>
+      Buffer.alloc(Math.min(partBytes, total - offset), 5).toString('base64'));
+    mockQueue.saveParts.mockImplementation(async (_scope, id, total, readPart) => {
+      const parts = [];
+      for (let offset = 0; offset < total; offset += partBytes) parts.push(await readPart(offset));
+      pending.push({snapshotId: id, ciphertext: parts.join('')});
+    });
+    const halfway = limit / 2;
+    mockFetch
+      .mockResolvedValueOnce({ok: true, json: async () => ({snapshotId, status: 'uploading', offset: 0})})
+      .mockResolvedValueOnce({ok: true, json: async () => ({snapshotId, status: 'uploading', offset: halfway})})
+      .mockRejectedValueOnce(new Error('offline'));
+    await expect(uploadSubscriberBackup(owner, selection)).resolves.toBe('queued');
+    expect(mockQueue.remove).not.toHaveBeenCalled();
+    mockFetch
+      .mockResolvedValueOnce({ok: true, json: async () => ({snapshotId, status: 'uploading', offset: halfway})})
+      .mockResolvedValueOnce({ok: true, json: async () => ({snapshotId, status: 'stored', verifiedBytes: size})});
+    await expect(uploadSubscriberBackup(owner)).resolves.toBe('stored');
+    expect(mockFetch.mock.calls[4][1].headers['X-Journal-Offset']).toBe(String(halfway));
+    expect(mockFetch.mock.calls[4][1].body.length).toBe(halfway);
+    expect(mockQueue.saveParts).toHaveBeenCalledTimes(1);
   }
 });
 
@@ -116,6 +136,31 @@ it('retains both selections offline and resumes at the first unconfirmed note af
   expect(mockNative.subscriberUploadProof.mock.calls.map(call => call[3])).toEqual([earlierId, earlierId, snapshotId, snapshotId]);
   expect(mockStage).toHaveBeenCalledTimes(1);
 });
+
+it('keeps the same encrypted version when the confirmation stalls and ignores a late acknowledgment', async () => {
+  jest.useFakeTimers();
+  let acknowledge!: (value: unknown) => void;
+  mockFetch.mockResolvedValueOnce({ok: true, json: () => new Promise(resolve => { acknowledge = resolve; })});
+  try {
+    const first = uploadSubscriberBackup(owner, selection);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(acknowledge).toBeDefined();
+    await expect(countPendingSubscriberBackups(owner)).resolves.toBe(1);
+    expect(mockQueue.count).toHaveBeenCalledWith(['journal-test', owner, 'vault', 'key'].join('/'));
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(120000);
+    await expect(first).resolves.toBe('queued');
+    expect(mockFetch.mock.calls[0][1].signal.aborted).toBe(true);
+    acknowledge({status: 'stored', snapshotId, verifiedBytes: 3});
+    await jest.advanceTimersByTimeAsync(0);
+    expect(pending).toEqual([{snapshotId, ciphertext}]);
+    expect(mockQueue.remove).not.toHaveBeenCalled();
+    await expect(uploadSubscriberBackup(owner)).resolves.toBe('stored');
+    expect(mockQueue.save).toHaveBeenCalledTimes(1);
+    expect(mockQueue.remove).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[1][1].body).toEqual(mockFetch.mock.calls[0][1].body);
+  } finally { jest.useRealTimers(); }
+});
 it('checks the signed-in account again immediately before sending bytes', async () => {
   pending.push({snapshotId, ciphertext});
   mockNative.subscriberUploadProof.mockImplementation(async () => {
@@ -125,6 +170,15 @@ it('checks the signed-in account again immediately before sending bytes', async 
   await expect(uploadSubscriberBackup(owner)).rejects.toThrow('Account changed');
   expect(mockFetch).not.toHaveBeenCalled();
   expect(mockQueue.remove).not.toHaveBeenCalled();
+});
+it('withholds the local count if the signed-in account changes during the read', async () => {
+  mockQueue.count.mockImplementationOnce(async () => {
+    mockSession.mockRejectedValue(new Error('Account changed'));
+    return 4;
+  });
+  await expect(countPendingSubscriberBackups(owner)).rejects.toThrow('Account changed');
+  expect(mockRequest).not.toHaveBeenCalled();
+  expect(mockFetch).not.toHaveBeenCalled();
 });
 it('reports an empty retry without issuing a challenge', async () => {
   await expect(uploadSubscriberBackup(owner)).resolves.toBe('empty');

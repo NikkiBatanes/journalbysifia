@@ -1,6 +1,7 @@
 import {ENV} from '../config/environment';
 import {journalUuid as uuid} from './journalRecoveryWrapper';
 import {supabase} from './supabaseClient';
+import {TIMEOUT_CONFIGS, withAbortableTimeout} from '../utils/apiTimeout';
 
 export function subscriberConnection(owner: string, route: 'journal-cloud-subscriber-history' | 'journal-cloud-subscriber-device' | 'journal-cloud-subscriber-replacement' | 'journal-cloud-subscriber-upload') {
   const origin = ENV.SUPABASE_URL.replace(/\/$/, '');
@@ -13,11 +14,11 @@ export function subscriberConnection(owner: string, route: 'journal-cloud-subscr
     if (error || session?.user.id !== owner || !session.access_token) throw new Error('Journal account changed');
     return session.access_token;
   }
-  async function request(body: object) {
+  async function request(body: object, parent?: AbortSignal) {
     const token = await currentToken();
-    const {data, error} = await supabase.functions.invoke(route, {
-      body, headers: {Authorization: 'Bearer ' + token},
-    });
+    const {data, error} = await withAbortableTimeout(signal => supabase.functions.invoke(route, {
+      body, headers: {Authorization: 'Bearer ' + token}, signal,
+    }), TIMEOUT_CONFIGS.API_CALL, parent);
     if (error) throw error;
     return data;
   }

@@ -13,7 +13,7 @@ import sys
 
 HOST = "mail.sifia.app"
 PORT = 465
-SENDER = "noreply@sifia.app"
+SENDER = "journal@sifia.app"
 
 
 def make_message(recipient, now):
@@ -51,10 +51,10 @@ def main():
     if not recipient.username or not recipient.domain or not raw.isascii():
         parser.error("Enter a complete ASCII QA email address.")
 
-    username = input("Authorized SMTP username: ").strip()
-    password = getpass("SMTP password (hidden): ")
-    if not username or not password:
-        parser.error("Enter both the SMTP username and password.")
+    username = input(f"SMTP username (Return for {SENDER}): ").strip() or SENDER
+    password = getpass(f"Mailbox password for {username} (hidden): ")
+    if not password:
+        parser.error("Enter the mailbox password.")
     message = make_message(recipient, datetime.now(timezone.utc))
     print(f"Sending one QA reminder from {SENDER} to {recipient.addr_spec}.")
     try:

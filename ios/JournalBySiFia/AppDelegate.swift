@@ -43,6 +43,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
 
     reactNativeDelegate = delegate
     reactNativeFactory = factory
+    JournalRegisterBackgroundBackup { [weak factory] run, key in
+      factory?.rootViewFactory.view(withModuleName: "JournalBackupTask",
+                                    initialProperties: ["run": run, "keyId": key])
+    }
 
     // Register as the notification delegate only. Permission is requested later
     // from the onboarding notification setup screen.

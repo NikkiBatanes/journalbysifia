@@ -257,6 +257,9 @@ export const validateJournalBackupArchiveManifest = (
     ...backupResult.backup.inventory.routineStates,
     ...backupResult.backup.inventory.reviews,
   ].map(record => record.id));
+  for (const draft of [...backupResult.backup.inventory.authoredDrafts.sessionNotes, ...backupResult.backup.inventory.authoredDrafts.guidedReflections]) {
+    owningRecordIds.add(draft.key);
+  }
   let assetBytes = 0;
   candidate.assets.forEach((asset: unknown, index: number) => {
     const path = `$.assets[${index}]`;

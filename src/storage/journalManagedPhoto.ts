@@ -1,4 +1,4 @@
-import {NativeModules} from 'react-native';
+import {NativeModules, Platform} from 'react-native';
 import {toByteArray} from 'base64-js';
 
 const scheme = 'journal-photo://';
@@ -67,8 +67,58 @@ export function retainJournalPhoto(uri: string) {
   return access(uri, true);
 }
 
-export function resolveJournalPhoto(uri: string) {
-  return isManagedJournalPhoto(uri) ? access(uri, false) : Promise.resolve(uri);
+// Previous releases saved the picker's absolute cache URL in the note.
+const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
+const photoLeaf = '(' + uuid + '\\.(?:jpg|jpeg|png))';
+const iosPicker = new RegExp('^file:///(?:private/)?var/mobile/Containers/Data/Application/' + uuid + '/tmp/' + photoLeaf + '$', 'i');
+const androidPicker = new RegExp('^file:///data/(?:user/0|data)/app\\.journal\\.sifia/cache/rn_image_picker_lib_temp_' + photoLeaf + '$', 'i');
+
+function legacyPickerLeaf(uri: string) {
+  return (Platform.OS === 'ios' ? iosPicker : androidPicker).exec(uri)?.[1];
+}
+
+export function needsJournalPhotoResolution(uri?: string) {
+  return !!uri && (isManagedJournalPhoto(uri) || !!legacyPickerLeaf(uri));
+}
+
+export async function resolveJournalPhoto(uri: string) {
+  if (isManagedJournalPhoto(uri)) return access(uri, false);
+  const leaf = legacyPickerLeaf(uri);
+  if (!leaf) return uri;
+  try {
+    return await access(scheme + leaf, false);
+  } catch {
+    // An older note may still have its picker copy in today's app container.
+  }
+  const native = require('../native/NativeJournalArchiveCrypto').default as typeof import('../native/NativeJournalArchiveCrypto').default;
+  const base = native?.photoPickerBaseUri?.();
+  if (!base) return uri;
+  const current = base + leaf;
+  try {
+    const description = await native.describeLocalPickerPhoto(current, 16 * 1024 * 1024);
+    if (/^[1-9]\d*:[a-f0-9]{64}$/.test(description)) {
+      await retainJournalPhoto(current);
+    }
+  } catch {
+    // A readable picker copy can still be displayed if secure storage is unavailable.
+  }
+  return current;
+}
+
+const voiceLeaf = new RegExp('^' + uuid + '\\.m4a$', 'i');
+export function isManagedJournalRecording(uri: string) {
+  return uri.startsWith('journal-voice://') && voiceLeaf.test(uri.slice('journal-voice://'.length));
+}
+
+export async function resolveJournalRecording(uri: string, forArchive = false): Promise<string> {
+  if (isManagedJournalRecording(uri)) return access(scheme + uri.slice('journal-voice://'.length), false);
+  if (!forArchive) return uri;
+  const parts = uri.split('/');
+  const leaf = parts.pop() || '';
+  if (!uri.startsWith('file:///') || parts.pop() !== (Platform.OS === 'ios' ? 'VoiceNotes' : 'voice-notes') || !voiceLeaf.test(leaf)) {
+    throw new Error('Unsupported Journal recording');
+  }
+  return NativeModules.SifiaVoiceRecorder.archiveRecording(leaf);
 }
 
 export async function restoreJournalPhotos(token: string, sources: string) {

@@ -1,4 +1,4 @@
-import {isManagedJournalPhoto, resolveJournalPhoto} from '../../../storage/journalManagedPhoto';
+import {needsJournalPhotoResolution, resolveJournalPhoto} from '../../../storage/journalManagedPhoto';
 import React, {useEffect, useRef, useState} from 'react';
 import {
   Image,
@@ -40,14 +40,14 @@ export const ExpandableJournalPhoto = ({
 
   const [attempt, setAttempt] = useState(0);
   const [preview, setPreview] = useState<{reference: string; file: string} | null>(null);
-  const managed = isManagedJournalPhoto(uri);
-  const displayUri = managed ? (preview?.reference === uri ? preview?.file : undefined) : uri;
+  const needsResolution = needsJournalPhotoResolution(uri);
+  const displayUri = needsResolution ? (preview?.reference === uri ? preview?.file : undefined) : uri;
   const imageResult = useRef(onImageResult);
   useEffect(() => {
     imageResult.current = onImageResult;
   }, [onImageResult]);
   useEffect(() => {
-    if (!uri || !managed) {return;}
+    if (!uri || !needsResolution) {return;}
     let active = true;
     setPreview(null);
     resolveJournalPhoto(uri).then(file => {
@@ -59,7 +59,7 @@ export const ExpandableJournalPhoto = ({
       }
     });
     return () => {active = false;};
-  }, [uri, managed, attempt]);
+  }, [uri, needsResolution, attempt]);
 
   const toggle = () => {
     triggerLightHaptic();

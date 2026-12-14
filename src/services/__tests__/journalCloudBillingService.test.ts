@@ -34,6 +34,7 @@ const createSdk = (): jest.Mocked<JournalCloudBillingSdk> => ({
   configure: jest.fn(),
   logIn: jest.fn().mockResolvedValue({}),
   logOut: jest.fn().mockResolvedValue(customerInfo()),
+  invalidateCustomerInfoCache: jest.fn().mockResolvedValue(undefined),
   getCustomerInfo: jest.fn().mockResolvedValue(customerInfo()),
   getOfferings: jest.fn().mockResolvedValue({} as PurchasesOfferings),
   purchasePackage: jest.fn().mockResolvedValue({
@@ -47,13 +48,14 @@ const createSdk = (): jest.Mocked<JournalCloudBillingSdk> => ({
 const createCoordinator = (
   sdk: jest.Mocked<JournalCloudBillingSdk>,
   apiKey = 'appl_public_test_key',
+  readAppStoreProduct?: () => Promise<string | null>,
 ) =>
   new JournalCloudBillingCoordinator(sdk, {
     platform: 'ios',
     apiKey,
     entitlementIdentifier: 'journal_cloud',
     debugLogging: false,
-  });
+  }, readAppStoreProduct);
 
 const offering = {
   identifier: 'default',
@@ -82,6 +84,61 @@ const offering = {
 } as unknown as NonNullable<PurchasesOfferings['current']>;
 
 describe('JournalCloudBillingCoordinator', () => {
+  it.each(['annual', 'monthly'])('reports a verified device %s purchase without granting the Journal account access', async period => {
+    const sdk = createSdk();
+    sdk.restorePurchases.mockResolvedValue(customerInfo(false));
+    const device = jest.fn().mockResolvedValue('app.journal.sifia.cloud.' + period);
+    const billing = createCoordinator(sdk, undefined, device);
+    await billing.syncIdentity('journal-id');
+    const expected = {active: false, billingPeriod: null, appStorePeriod: period};
+    await expect(billing.getEntitlementSnapshot('journal-id')).resolves.toMatchObject(expected);
+    await expect(billing.restorePurchases()).resolves.toMatchObject(expected);
+    expect(sdk.purchasePackage).not.toHaveBeenCalled();
+    expect(device).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an unavailable device verification distinct from an empty subscription list', async () => {
+    const device = jest.fn().mockRejectedValue(new Error('Store verification unavailable'));
+    const billing = createCoordinator(createSdk(), undefined, device);
+    await billing.syncIdentity('journal-id');
+    await expect(billing.getEntitlementSnapshot('journal-id')).rejects.toThrow('Store verification unavailable');
+  });
+
+  it('uses the account’s store management link only for an active entitlement', () => {
+    const managementURL = 'https://apps.apple.com/account/subscriptions';
+    expect(toJournalCloudEntitlementSnapshot({...customerInfo(true), managementURL}).managementURL).toBe(managementURL);
+    expect(toJournalCloudEntitlementSnapshot({...customerInfo(false), managementURL}).managementURL).toBeUndefined();
+  });
+
+  it('refreshes customer info only for the signed-in Journal ID', async () => {
+    const sdk = createSdk();
+    const billing = createCoordinator(sdk);
+    await billing.syncIdentity('journal-owner');
+    expect(await billing.getEntitlementSnapshot('different-owner', true)).toBeNull();
+    expect(sdk.invalidateCustomerInfoCache).not.toHaveBeenCalled();
+    await billing.getEntitlementSnapshot('journal-owner', true);
+    expect(sdk.invalidateCustomerInfoCache.mock.invocationCallOrder[0])
+      .toBeLessThan(sdk.getCustomerInfo.mock.invocationCallOrder[0]);
+    expect(sdk.restorePurchases).not.toHaveBeenCalled();
+  });
+
+  it('remembers a linked purchase only for its signed-in session and clears it on an active receipt', async () => {
+    const sdk = createSdk();
+    const billing = createCoordinator(sdk);
+    await billing.syncIdentity('a');
+    billing.setPurchaseConflict('a', true);
+    await billing.getEntitlementSnapshot('a');
+    expect(billing.hasPurchaseConflict('a')).toBe(true);
+    expect(billing.hasPurchaseConflict('b')).toBe(false);
+    sdk.getCustomerInfo.mockResolvedValueOnce(customerInfo(true));
+    await billing.getEntitlementSnapshot('a');
+    expect(billing.hasPurchaseConflict('a')).toBe(false);
+    billing.setPurchaseConflict('a', true);
+    await billing.syncIdentity(null);
+    await billing.syncIdentity('a');
+    expect(billing.hasPurchaseConflict('a')).toBe(false);
+  });
+
   it('stays disabled when no public SDK key is configured', async () => {
     const sdk = createSdk();
     const coordinator = createCoordinator(sdk, '');
@@ -157,6 +214,7 @@ describe('JournalCloudBillingCoordinator', () => {
       entitlementIdentifier: 'journal_cloud',
       expirationDate: '2027-01-01T00:00:00Z',
       willRenew: true,
+      billingPeriod: null,
       sandboxStore: null,
     });
   });
@@ -200,6 +258,7 @@ describe('JournalCloudBillingCoordinator', () => {
     await expect(coordinator.restorePurchases()).resolves.toMatchObject({
       active: false,
       willRenew: false,
+      billingPeriod: null,
       sandboxStore: null,
     });
   });
@@ -267,6 +326,7 @@ describe('JournalCloudBillingCoordinator', () => {
         entitlementIdentifier: 'journal_cloud',
         expirationDate: '2027-01-01T00:00:00Z',
         willRenew: true,
+        billingPeriod: null,
         sandboxStore: null,
       },
       serverConfirmationRequired: true,
@@ -293,6 +353,17 @@ describe('JournalCloudBillingCoordinator', () => {
 });
 
 describe('Journal Cloud entitlement helpers', () => {
+  it.each([
+    ['app.journal.sifia.cloud.monthly', null, 'monthly'],
+    ['app.journal.sifia.cloud.annual', null, 'annual'],
+    ['journal_cloud', 'monthly', 'monthly'],
+    ['journal_cloud:annual', null, 'annual'],
+    ['unrecognized', null, null],
+  ])('reads the plan from the active product %s and base plan %s', (productIdentifier, productPlanIdentifier, expected) => {
+    const info = {entitlements: {active: {journal_cloud: {productIdentifier, productPlanIdentifier}}}} as unknown as CustomerInfo;
+    expect(toJournalCloudEntitlementSnapshot(info).billingPeriod).toBe(expected);
+  });
+
   it('reports the issuing store only for an active sandbox receipt', () => {
     for (const isSandbox of [true, false]) {
       const info = {entitlements: {active: {journal_cloud: {isSandbox, store: 'PLAY_STORE'}}}} as unknown as CustomerInfo;
@@ -308,6 +379,7 @@ describe('Journal Cloud entitlement helpers', () => {
       entitlementIdentifier: 'journal_cloud',
       expirationDate: null,
       willRenew: false,
+      billingPeriod: null,
       sandboxStore: null,
     });
   });

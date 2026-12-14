@@ -488,9 +488,8 @@ latest eligible records and media are present in a verified committed snapshot.
 - Billing failure/grace behavior follows verified store state; uploads may be
   paused without deleting local writing.
 - After entitlement expiry, local editing and free export continue.
-- The launch policy should disclose a proposed 90-day read-only retrieval
-  window before cloud deletion, subject to storage-cost validation and store/
-  legal review. It is not a current guarantee until published.
+- The approved ordinary-expiry policy provides 90 days of read-only recovery
+  from the verified service end. Publish the terms before sale.
 - Account deletion and Journal Cloud deletion require an explicit scoped flow,
   deletion ledger, object deletion verification, and clear notice that deleting
   backend data does not itself cancel a store subscription.
@@ -504,17 +503,39 @@ reset end to end before switching Journal's links. Keep the existing siFia
 destination working for older builds and links already emailed.
 
 Supabase Auth uses `noreply@sifia.app` through `mail.sifia.app` on port 465.
+On December 9, 2026, the hosted Edge Function secret list confirmed the presence of
+`JOURNAL_REMINDER_SMTP_PASSWORD` and `JOURNAL_REMINDER_QA_INBOX`. The optional SMTP
+username override and customer delivery flag were absent. SMTP authentication and inbox
+delivery are scheduled for final testing.
+
+The owner created `journal@sifia.app` in SiteGround for Journal Cloud recovery
+reminders. The worker and the local sender use **Journal by siFia** as the
+display name and default to that mailbox for SMTP login. The mailbox password
+belongs in the project's Edge Function secrets. If SiteGround specifies a
+different login, use `JOURNAL_REMINDER_SMTP_USER` to override the default.
+[SiteGround mailbox configuration](https://www.siteground.com/kb/how_to_configure_my_mail_client)
+
 The Mac reached this host using verified TLS 1.3 and the server advertised
 SMTP authentication. Hosted worker connectivity and inbox delivery still need
 verification. To preview the synthetic reminder locally, run
 `python3 scripts/check-journal-recovery-email.py` from the Journal repository.
 For an authorized one-message delivery test, use the same command with
 `--send` and enter a QA mailbox and SMTP credentials privately in the terminal.
-The test uses an example deadline and does not access the subscriber queue.
+The local sender uses an example deadline. To verify the actual hosted sender during final testing:
 
-The final-week email can direct the subscriber to the app before the Journal
-website launches. Use the same server-verified cutoff as the in-app reminder
-and include the time zone in the displayed deadline.
+1. Apply Step 74 manually and deploy the reminder worker. Keep its schedule paused and `JOURNAL_RECOVERY_REMINDERS_ENABLED` unset or false.
+2. In the project's Edge Function secrets, set `JOURNAL_REMINDER_SMTP_PASSWORD` to the new mailbox password and `JOURNAL_REMINDER_QA_INBOX` to a single inbox the tester can open. The app's environment files are for mobile configuration.
+3. Run Step 77 manually once. The worker sends a synthetic message only to the configured inbox. The subscriber queue is never opened for a QA dispatch.
+4. Rerun the same unedited file to read the response. HTTP 204 means the mail server accepted the message. Confirm receipt in the inbox or spam folder. A missing HTTP status can mean the response is pending or its log has expired. Check the inbox before requesting an intentional repeat.
+
+[Hosted inbox check](manual-sql/journal-cloud-upload/77-check-hosted-recovery-email.sql)
+
+Both recovery emails direct subscribers to Journal and give the same verified
+deadline as the in-app reminder, including the time zone. The scheduler can
+claim the first notice from ordinary service expiry through the first week and
+the second during the final seven days. A subscriber who renews drops out of
+the recovery audience. Earlier final-week delivery records retain their status.
+[Reminder schedule and eligibility](manual-sql/journal-cloud-upload/74-prepare-recovery-reminder-schedule.sql)
 
 The hosted Step 67 preview found zero eligible accounts and passed all example
 checks. It counts confirmed email accounts with a verified production recovery
@@ -529,14 +550,16 @@ Step 69 passed in hosted Supabase. A server worker can claim one
 eligible reminder, resolving the current recipient and verified deadline.
 Concurrent workers skip a locked reminder. A confirmed pre-delivery failure
 can retry after an hour. An accepted message, unknown delivery outcome or
-interrupted claim stays out of automatic retries. A sender, QA delivery and
-scheduling remain pending. [Sender operations](manual-sql/journal-cloud-upload/69-claim-recovery-email-reminders.sql)
+interrupted claim stays out of automatic retries. The sender and paused schedule are prepared in source. Both required hosted email settings are present. Deployment, QA delivery and activation remain pending. [Sender operations](manual-sql/journal-cloud-upload/69-claim-recovery-email-reminders.sql)
 
 Supabase hosted Edge Functions block outbound connections on ports 25 and 587.
 The intended hosted sender still needs a connectivity check on port 465.
 [Supabase Edge Function limits](https://supabase.com/docs/guides/functions/limits)
 
-**Subject:** Your Journal Cloud backup recovery period is ending
+The expiry email uses the subject **Your Journal Cloud subscription has ended**.
+It explains that new cloud backups are paused and that recovery is available
+without renewing. The final reminder uses the subject **Your Journal Cloud backup
+recovery period is ending**.
 
 > You can restore your Journal Cloud backups until {date, time and time zone}.
 > To restore a backup, open Journal by siFia and go to More → Account & Data
@@ -556,8 +579,9 @@ Back up independently:
 - deletion evidence needed to avoid resurrecting intentionally erased data.
 
 A Supabase database backup does not by itself restore Storage object bytes.
-Run an isolated end-to-end drill before launch and at least quarterly after
-launch, plus after material storage/key changes. Proposed engineering targets
+Exercise the primary Supabase restore path in the current final testing phase. When the
+independent copy is introduced, run an isolated end-to-end recovery drill before relying
+on it, then at least quarterly and after material storage or key changes. Proposed engineering targets
 remain: database RPO no more than 15 minutes, encrypted media RPO no more than
 24 hours, and full service RTO no more than 24 hours. These are targets until a
 recorded drill proves them.
@@ -565,6 +589,51 @@ recorded drill proves them.
 The operator drill must demonstrate that staff can restore encrypted objects
 and manifests without possessing a global content-decryption key. It must also
 prove that intentionally deleted accounts are not resurrected.
+
+### Current coverage and the operator file inventory
+
+On December 9, 2026, the siFia production project showed seven scheduled
+physical database backups dated December 2–8 UTC on Supabase Pro. These
+capture the database records describing the encrypted journal files. Supabase
+Storage holds the file bytes separately. The owner confirmed that Supabase is the only configured location for subscriber backup files.
+The internal candidate uses Supabase alone. A future backend update can copy existing
+confirmed files to a separate destination, set its retention and exercise an isolated
+restore. Provider selection is deferred. Review the single-location risk before paid public launch.
+The proposed 30-day limit for operational copies remains unpublished.
+[Supabase database backup coverage](https://supabase.com/docs/guides/platform/backups)
+
+For the final recovery drill, export the complete Step 76 result as CSV from
+the manual SQL Editor. Keep this private inventory outside the subscriber file
+directory. It lists the expected sizes and SHA-256 hashes of confirmed
+subscriber ciphertext at one point in time. The summary reports missing or
+unrecognized verification metadata for review. An empty inventory provides
+no evidence about recovery of a subscriber file.
+[Step 76 inventory](manual-sql/journal-cloud-upload/76-inventory-subscriber-recovery-files.sql)
+
+The optional [operator copy tool](../scripts/copy-journal-recovery-files.py) reads
+the inventory offline by default. Transfer requires an explicit `--copy`, separately
+configured HTTPS endpoints and credential profiles, and a private destination
+supporting conditional writes. Run it only after approving the destination, access
+and retention. Each new dated inventory creates a full set. Reusing the same
+inventory verifies and resumes that set. The tool verifies the ciphertext and
+writes its inventory last. Scheduling and retention at the destination need separate setup.
+
+Stage the completed set’s `files/` directory read-only under its original
+`<owner-uuid>/<snapshot-uuid>.bin` paths. For that drill, compare it with the
+matching inventory:
+
+```sh
+python3 scripts/review-journal-recovery-copy.py --inventory /private/path/inventory.csv --files /private/path/staged-bucket
+```
+
+The comparison reports aggregate counts for matching, missing, changed and
+unexpected files. It opens ciphertext only. Before returning any staged file
+to service, reconcile it against current account deletions and version-removal
+records captured independently of the failed system. A match to an old inventory
+alone cannot establish current restore eligibility. Record the actual deletion
+and expiry settings at the copy destination, including prior versions, before
+publishing a retention limit.
+[Read-only file comparison](../scripts/review-journal-recovery-copy.py)
 
 ## Threat model and required controls
 

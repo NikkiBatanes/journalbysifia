@@ -4,7 +4,8 @@
 #include "../../../native/journal-archive/SyntheticSharedTransfer.hpp"
 #include "../../../native/journal-archive/ManagedPickerPhoto.hpp"
 #ifndef JOURNAL_LOCAL_BACKUP_PREVIEW
-#define JOURNAL_LOCAL_BACKUP_PREVIEW 0
+// Encrypted file backup is included in ordinary iOS archives.
+#define JOURNAL_LOCAL_BACKUP_PREVIEW 1
 #endif
 
 #include "../../../native/journal-archive/PickerPhotoDigest.hpp"
@@ -559,7 +560,11 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 }
 
 - (void)readLocalRestoreFrame:(NSString *)token discard:(BOOL)discard resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-#if DEBUG || JOURNAL_LOCAL_BACKUP_PREVIEW
+  // Subscriber restores must release their media cursor in every build.
+  if (!discard && ![[self isLocalBackupEnabled] boolValue]) {
+    reject(@"SAMPLE_DOCUMENT_DISABLED", @"Development build required", nil);
+    return;
+  }
   dispatch_async(JournalArchiveCryptoQueue(), ^{
     try {
       auto frame = journal_snapshot::localRestoreCursor().next(token.UTF8String, discard);
@@ -568,9 +573,6 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
       reject(@"RESTORE_FRAME_FAILED", @"Reopen the test backup.", nil);
     }
   });
-#else
-  reject(@"SAMPLE_DOCUMENT_DISABLED", @"Development build required", nil);
-#endif
 }
 
 - (void)openLocalSnapshot:(NSString *)recoveryCode resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
@@ -590,6 +592,17 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 #endif
 }
 
+- (void)encodeSubscriberVaultPart:(NSString *)fileName offset:(double)offset totalBytes:(double)totalBytes
+                        resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(JournalArchiveCryptoQueue(), ^{
+    try {
+      const auto part = journal_cloud_snapshot::encodeSubscriberPart(NSTemporaryDirectory().fileSystemRepresentation,
+        fileName.UTF8String, offset, totalBytes);
+      resolve([NSString stringWithUTF8String:part.c_str()]);
+    } catch (const std::exception &) { reject(@"VAULT_EXPORT_FAILED", @"Could not read this backup part.", nil); }
+  });
+}
+
 - (void)encodeSubscriberVaultFile:(NSString *)fileName resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(JournalArchiveCryptoQueue(), ^{
     try {
@@ -601,6 +614,7 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 
 - (void)stagePracticeVaultDownload:(NSString *)ciphertext resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
 #if DEBUG
+  if (ciphertext.length > journal_cloud_snapshot::encodedLimit) { reject(@"VAULT_DOWNLOAD_FAILED", @"Invalid practice file size.", nil); return; }
   [self stageSubscriberDownload:ciphertext resolve:resolve reject:reject];
 #else
   reject(@"PRACTICE_DISABLED", @"Development build required.", nil);
@@ -610,7 +624,7 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 - (void)stageSubscriberDownload:(NSString *)ciphertext resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(JournalArchiveCryptoQueue(), ^{
     try {
-      const auto leaf = journal_cloud_snapshot::stagePracticeDownload(NSTemporaryDirectory().fileSystemRepresentation, JournalUTF8View(ciphertext));
+      const auto leaf = journal_cloud_snapshot::stagePracticeDownload(NSTemporaryDirectory().fileSystemRepresentation, JournalUTF8View(ciphertext), journal_cloud_snapshot::subscriberLimit);
       resolve([NSString stringWithUTF8String:leaf.c_str()]);
     } catch (const std::exception &) { reject(@"VAULT_DOWNLOAD_FAILED", @"Could not stage the downloaded backup.", nil); }
   });
@@ -682,6 +696,10 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 #endif
 }
 
+- (NSString *)photoPickerBaseUri {
+  return [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByStandardizingPath] isDirectory:YES].absoluteString;
+}
+
 - (NSURL *)managedPhotoVault {
   NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
   NSURL *vault = [support URLByAppendingPathComponent:@"JournalManagedPhotos-v1" isDirectory:YES];
@@ -693,7 +711,6 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
 
 - (void)restoreManagedPhotos:(NSString *)token deviceKey:(NSString *)deviceKey sources:(NSString *)sources
                      resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-#if DEBUG || JOURNAL_LOCAL_BACKUP_PREVIEW
   dispatch_async(JournalArchiveCryptoQueue(), ^{
     try {
       NSURL *vault = [self managedPhotoVault];
@@ -704,9 +721,6 @@ RCT_EXPORT_MODULE(JournalArchiveCrypto)
       reject(@"RESTORE_MEDIA_FAILED", @"Reopen the backup to restore its photos.", nil);
     }
   });
-#else
-  reject(@"LOCAL_CHECK_DISABLED", @"A development build is required.", nil);
-#endif
 }
 
 - (void)accessManagedPhoto:(NSString *)reference deviceKey:(NSString *)deviceKey importing:(BOOL)importing
@@ -995,9 +1009,9 @@ static void DeviceProof(NSString *alias, BOOL create, NSData *bytes, NSString *m
         return;
       }
     }
-    NSData *bytes = ciphertext.length <= 4 * ((2097152 + 2) / 3)
+    NSData *bytes = ciphertext.length <= 4 * ((journal_cloud_snapshot::subscriberLimit + 2) / 3)
       ? [[NSData alloc] initWithBase64EncodedString:ciphertext options:0] : nil;
-    if (!bytes.length || bytes.length > 2097152) {
+    if (!bytes.length || bytes.length > journal_cloud_snapshot::subscriberLimit) {
       reject(@"PROOF_INPUT", @"Backup exceeds the upload limit.", nil);
       return;
     }
@@ -1011,23 +1025,31 @@ static void DeviceProof(NSString *alias, BOOL create, NSData *bytes, NSString *m
   });
 }
 
-- (void)subscriberDownloadProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId snapshotId:(NSString *)snapshotId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+static void SubscriberVersionProof(NSString *action, NSString *ownerId, NSString *audience, NSString *challengeId, NSString *snapshotId, RCTPromiseResolveBlock resolve, RCTPromiseRejectBlock reject) {
   dispatch_async(JournalArchiveCryptoQueue(), ^{
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"];
     if (!audience.length || audience.length > 100 || [audience rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) {
-      reject(@"PROOF_INPUT", @"Invalid download request.", nil);
+      reject(@"PROOF_INPUT", @"Invalid backup request.", nil);
       return;
     }
     for (NSString *value in @[ownerId, challengeId, snapshotId]) {
       if (![value isEqualToString:[[[NSUUID alloc] initWithUUIDString:value] UUIDString].lowercaseString]) {
-        reject(@"PROOF_INPUT", @"Invalid download identity.", nil);
+        reject(@"PROOF_INPUT", @"Invalid backup identity.", nil);
         return;
       }
     }
-    NSString *message = [NSString stringWithFormat:@"[\"journal-cloud/subscriber-download/v1\",\"%@\",\"%@\",\"%@\",\"%@\"]", audience, ownerId, challengeId, snapshotId];
+    NSString *message = [NSString stringWithFormat:@"[\"journal-cloud/subscriber-%@/v1\",\"%@\",\"%@\",\"%@\",\"%@\"]", action, audience, ownerId, challengeId, snapshotId];
     DeviceProof([@"app.journal.sifia.cloud.device.v1." stringByAppendingString:ownerId], NO,
       [NSData data], message, resolve, reject);
   });
+}
+
+- (void)subscriberDownloadProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId snapshotId:(NSString *)snapshotId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  SubscriberVersionProof(@"download", ownerId, audience, challengeId, snapshotId, resolve, reject);
+}
+
+- (void)subscriberDeleteProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId snapshotId:(NSString *)snapshotId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  SubscriberVersionProof(@"delete", ownerId, audience, challengeId, snapshotId, resolve, reject);
 }
 
 - (void)subscriberHistoryProof:(NSString *)ownerId audience:(NSString *)audience challengeId:(NSString *)challengeId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
@@ -1117,16 +1139,20 @@ static void DeviceProof(NSString *alias, BOOL create, NSData *bytes, NSString *m
 #endif
 }
 
-- (void)wrapPracticeVaultForDevice:(NSString *)ownerId vaultId:(NSString *)vaultId code:(NSString *)code wrapped:(NSString *)wrapped resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-#if DEBUG
+- (void)wrapSubscriberVaultForDevice:(NSString *)ownerId vaultId:(NSString *)vaultId code:(NSString *)code wrapped:(NSString *)wrapped resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(JournalArchiveCryptoQueue(), ^{
     try {
       auto result = journal_vault_recovery::wrapPracticeVaultForDevice(ownerId.UTF8String, vaultId.UTF8String, code.UTF8String, wrapped.UTF8String);
       resolve([NSString stringWithUTF8String:result.c_str()]);
     } catch (const std::exception &) {
-      reject(@"VAULT_RECOVERY_FAILED", @"The recovery code or practice vault details did not match.", nil);
+      reject(@"VAULT_RECOVERY_FAILED", @"The recovery code or vault details did not match.", nil);
     }
   });
+}
+
+- (void)wrapPracticeVaultForDevice:(NSString *)ownerId vaultId:(NSString *)vaultId code:(NSString *)code wrapped:(NSString *)wrapped resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+#if DEBUG
+  [self wrapSubscriberVaultForDevice:ownerId vaultId:vaultId code:code wrapped:wrapped resolve:resolve reject:reject];
 #else
   reject(@"JOURNAL_TRANSFER_DISABLED", @"Development build required", nil);
 #endif
